@@ -1,5 +1,6 @@
 """Release packages must stay immutable and match the source used by the store."""
 from hashlib import sha256
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -11,6 +12,19 @@ import build_release as release
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_a_missing_options_label_or_priority_translation_blocks_packaging(self):
+        for section, key in (("options", "manual_minutes"), ("selector", "living_room")):
+            files = release.runtime_files()
+            name = "translations/zh-Hans.json"
+            labels = json.loads(files[name])
+            if section == "options":
+                del labels["options"]["step"]["comfort"]["data"][key]
+            else:
+                del labels["selector"]["priority"]["options"][key]
+            files[name] = json.dumps(labels).encode()
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                release.check_metadata(files)
+
     def build(self, folder, *args):
         return subprocess.run([sys.executable, "-B", str(release.ROOT / "build_release.py"),
                                "--output", str(folder), *args], capture_output=True, text=True)

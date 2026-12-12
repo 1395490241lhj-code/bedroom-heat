@@ -19,7 +19,7 @@ from custom_components.bedroom_heat import sensor as controller
 from custom_components.bedroom_heat.sensor import CLIMATE, ETA, MODE, ROOM
 
 # These cases run the trip state machine at the base 24°C. test_preheat_target covers a raised preheat.
-controller.preheat_target = lambda room, wall, high: controller.TARGET
+controller.preheat_target = lambda room, wall, high, prefs: prefs.home
 
 HIGH = 30.5
 FAN = "low"

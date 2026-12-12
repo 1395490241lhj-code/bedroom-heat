@@ -33,6 +33,7 @@ class DeviceMappingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(c._living_sensor, "sensor.living_a")
         self.assertEqual(c._night_erv_state(), "on")
         self.assertEqual((await c._night_weather(f.now, f.now + 600))[0], 3.2)
+        f.state("climate.zone_a", "heat", target_temp_low=21.5, target_temp_high=31)
         await c._write_range(24.5, 31)
         self.assertEqual(f.calls.call_args.args[2], {
             "entity_id": "climate.zone_a", "target_temp_low": 24.5, "target_temp_high": 31})

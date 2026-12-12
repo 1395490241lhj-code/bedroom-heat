@@ -12,7 +12,7 @@ COMPONENT = ROOT / "custom_components" / "bedroom_heat"
 FILES = (
     "__init__.py", "boost.py", "button.py", "cold_policy.py", "config.py", "config_flow.py",
     "controls.py", "datetime.py", "humidifier_control.py", "humidifier_core.py", "humidity_policy.py",
-    "night.py", "number.py", "observations.py", "policy.py", "presence.py", "records.py", "select.py",
+    "night.py", "number.py", "observations.py", "policy.py", "preferences.py", "presence.py", "records.py", "select.py",
     "sensor.py", "settings.py", "manifest.json", "strings.json",
     "translations/en.json", "translations/zh-Hans.json", "brand/icon.png", "brand/icon@2x.png",
 )
@@ -49,8 +49,20 @@ def check_metadata(files):
         raise ValueError("Check repository and integration metadata")
     if files["translations/en.json"] != files["strings.json"]:
         raise ValueError("English translation and strings.json differ")
+
+    def labels(node, path=()):
+        if isinstance(node, dict):
+            for key, item in node.items():
+                yield from labels(item, (*path, key))
+        elif isinstance(node, str) and node.strip():
+            yield path
+
+    expected = set(labels(json.loads(files["strings.json"])))
     for language in ("en", "zh-Hans"):
-        config = json.loads(files[f"translations/{language}.json"])["config"]
+        translations = json.loads(files[f"translations/{language}.json"])
+        if set(labels(translations)) != expected:
+            raise ValueError(f"Missing or unexpected {language} translation")
+        config = translations["config"]
         for step in ("user", "reconfigure"):
             keys = {"thermostat", "bedroom_sensor", "living_sensor", "weather", "erv_switch", "humidifier",
                     "preheat_cap"}

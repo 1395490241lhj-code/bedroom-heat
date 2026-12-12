@@ -54,12 +54,83 @@
       "busy": "Finish pending operations in the original installation, then pause control and select local only.",
       "helpers": "Keep all five YAML helpers available, with control paused and AI set to local only.",
       "mapping_conflict": "Use the original devices to migrate. Change them later using Reconfigure.",
-      "needs_weather": "Select a weather entity to use the humidifier."
+      "needs_weather": "Select a weather entity to use the humidifier.",
+      "below_home": "Choose a ceiling at least as high as your return setpoint, or lower the return setpoint under Configure first.",
+      "device_limits": "The away or home setpoint does not match the thermostat range or step. Check the device limits and setpoints."
     },
     "abort": {
       "yaml_active": "The YAML controller is active. Keep it or follow the migration guide to remove only the sensor platform and restart.",
       "already_configured": "Bedroom Heat is already configured. Reconfigure the existing entry.",
       "single_instance_allowed": "Only one Bedroom Heat controller is supported."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Weekly return times · 1/3",
+        "description": "Use Home Assistant local time. Leave a day blank for no regular preheat, or clear all days to disable the schedule. A valid one-time return takes priority. Changes are saved only on the last step.",
+        "data": {
+          "mon": "Monday",
+          "tue": "Tuesday",
+          "wed": "Wednesday",
+          "thu": "Thursday",
+          "fri": "Friday",
+          "sat": "Saturday",
+          "sun": "Sunday"
+        }
+      },
+      "night": {
+        "title": "Room priorities · 2/3",
+        "description": "Set the start, changeover and end in that order, to the minute. The window can cross midnight. Both periods may use the same priority. Bedroom readings still determine heating demand.",
+        "data": {
+          "start": "Start control",
+          "switch": "Changeover",
+          "wake": "End and restore prior settings",
+          "first_priority": "Priority before changeover",
+          "second_priority": "Priority after changeover"
+        }
+      },
+      "comfort": {
+        "title": "Comfort and manual override · 3/3",
+        "description": "Away and return are thermostat settings. Sleep limits use the measured bedroom temperature. Finish trips and recovery, pause control and select local only before saving. Control stays paused.",
+        "data": {
+          "away": "Away setpoint",
+          "home": "Return setpoint",
+          "sleep_low": "Bedroom lower target",
+          "sleep_high": "Bedroom upper target",
+          "living_limit": "Living room limit with living room priority",
+          "bedroom_limit": "Living room limit with bedroom priority",
+          "manual_minutes": "Pause night control after a manual change"
+        },
+        "data_description": {
+          "home": "An extra preheat boost is still limited by the ceiling under Reconfigure.",
+          "living_limit": "Further increases are blocked at the applicable limit. Requires a separate living room sensor.",
+          "manual_minutes": "Applies to night control. The humidifier keeps its 30-minute pause."
+        }
+      }
+    },
+    "error": {
+      "busy": "Finish pending operations in the original installation, then pause control and select local only.",
+      "invalid_time": "Choose a valid hour and minute with zero seconds.",
+      "invalid_window": "Use three distinct times. Changeover must be between start and end, including across midnight.",
+      "invalid_priority": "Choose bedroom or living room.",
+      "invalid_number": "Check temperature and time ranges and step sizes.",
+      "invalid_away": "The away setpoint must be below the return setpoint.",
+      "invalid_home": "Return setpoint exceeds the preheat ceiling. Adjust the ceiling under Reconfigure first.",
+      "invalid_sleep": "The lower bedroom target must be below the upper target.",
+      "invalid_preferences": "Check the schedule and temperature settings.",
+      "device_limits": "The away or home setpoint does not match the thermostat range or step. Check the device limits and setpoints."
+    },
+    "abort": {
+      "changed": "Settings changed elsewhere. Reopen Configure to use the latest values."
+    }
+  },
+  "selector": {
+    "priority": {
+      "options": {
+        "bedroom": "Bedroom",
+        "living_room": "Living room"
+      }
     }
   }
 }

@@ -9,6 +9,7 @@ from pathlib import Path
 from statistics import median
 
 from .cold_policy import WARM
+from .preferences import DEFAULTS, RANGES
 
 FORECAST_DB = Path("/config/.bedroom-heat-study/forecasts-v1.sqlite3")
 LOCAL_ZONE = timezone.utc  # Stored timestamps are unambiguous across time zones.
@@ -16,7 +17,7 @@ HORIZON = 30 * 60
 MAX_AGE = 10 * 60
 WINDOW = 5 * 60
 _ACTIVE_KEY = "_bedroom_heat_observations"
-_ACTIVE_FIELDS = ("first_21_at", "first_21_unknown", "start_living", "start_living_at",
+_ACTIVE_FIELDS = ("first_goal_at", "gap_at_first_goal", "first_21_at", "first_21_unknown", "start_living", "start_living_at",
                   "last_living_at", "living_30m", "living_30m_at")
 
 
@@ -103,14 +104,17 @@ class HeatingObservation:
     last_living_at: float | None = None
     living_30m: float | None = None
     living_30m_at: float | None = None
+    first_goal_at: float | None = None
+    gap_at_first_goal: bool | None = None
 
     @classmethod
     def start(cls, *, source, instance_id, started_at, target, eta=None, band=None,
               lead=None, room=None, room_at=None, conditions=None):
         """Snapshot the original request. Response metrics begin upon thermostat readback."""
+        home = (conditions or {}).get("home_c", DEFAULTS.home)
         if (source not in ("scheduled", "low_temp") or not instance_id
                 or not _finite(started_at) or not _finite(target)
-                or (source == "scheduled" and not 24 <= target <= 25.5)
+                or (source == "scheduled" and (not _finite(home) or not RANGES["home"][0] <= home <= target <= 25.5))
                 or (eta is not None and not _finite(eta))
                 or (lead is not None and not _finite(lead))):
             raise ValueError("Invalid heating instance or schedule")
@@ -122,7 +126,13 @@ class HeatingObservation:
 
     @property
     def room_goal_c(self):
-        return self.conditions.get("room_goal_c", WARM) if self.source == "low_temp" else 23.5
+        return self.conditions.get("room_goal_c", WARM if self.source == "low_temp" else 23.5)
+
+    @property
+    def goal_at(self):
+        if self.source == "scheduled" and self.room_goal_c != 23.5:
+            return self.first_goal_at
+        return self.first_23_5_at
 
     def to_dict(self):
         """Keep the top-level constructor arguments readable by v1.1."""
@@ -202,6 +212,9 @@ class HeatingObservation:
         if self.first_23_5_at is None and room >= 23.5:
             self.first_23_5_at = reported_at
             self.gap_at_first_23_5 = self.coverage_gap
+        if self.source == "scheduled" and self.first_goal_at is None and room >= self.room_goal_c:
+            self.first_goal_at = reported_at
+            self.gap_at_first_goal = self.coverage_gap
         if self._nearer_30m(reported_at, self.room_30m_at):
             self.room_30m, self.room_30m_at = room, reported_at
         return True
@@ -217,7 +230,7 @@ class HeatingObservation:
                      and self.eta is not None and 0 <= now - self.eta < MAX_AGE)
         last = self._last_evidence_at()
         gap = self.coverage_gap or (last is not None and now - last > MAX_AGE)
-        reached = self.first_23_5_at
+        reached = self.goal_at
         if reached is not None:
             status = "reached"
         elif interrupted:
@@ -228,18 +241,20 @@ class HeatingObservation:
             status = "not_reached"
         summary = asdict(self)
         for key in ("started_at", "eta", "requested_room_at", "start_room_at", "readback_at", "first_23_5_at",
-                    "last_room_at", "room_30m_at", "first_21_at", "start_living_at",
+                    "last_room_at", "room_30m_at", "first_21_at", "first_goal_at", "start_living_at",
                     "last_living_at", "living_30m_at"):
             summary[key] = _iso(summary[key])
         summary.update(
             ended_at=_iso(now), elapsed_s=None if self.readback_at is None else now - self.readback_at,
             reason=reason, coverage_gap=gap, room_goal_c=self.room_goal_c,
             interrupted=interrupted, threshold_status=status,
-            time_to_23_5_s=None if reached is None else reached - self.readback_at,
+            time_to_23_5_s=None if self.first_23_5_at is None else self.first_23_5_at - self.readback_at,
             time_to_21_s=None if self.first_21_at is None else self.first_21_at - self.readback_at,
             delta_30m=self.delta_30m, living_delta_30m=self.living_delta_30m,
             end_room=end_room, scheduled_room=end_room if scheduled else None,
         )
+        if self.source == "scheduled":
+            summary["time_to_goal_s"] = None if reached is None else reached - self.readback_at
         if self.source == "low_temp":
             fixed_hold = self.conditions.get("recovered_21_at")
             confirmed = self.conditions.get("recovered_goal_at")
@@ -265,8 +280,9 @@ def _summary_time(run, field):
 def _recovery_outcome(run):
     """Return a measured duration, right-censoring, or unavailable evidence."""
     missing = ("missing", None)
+    home = (run.get("conditions") or {}).get("home_c", DEFAULTS.home)
     if (run.get("recovery_clean") is not True or run.get("interrupted") is not False
-            or run.get("source") != "scheduled" or run.get("target") != 24):
+            or run.get("source") != "scheduled" or run.get("target") != home):
         return missing
     ack = _summary_time(run, "readback_at")
     baseline = _summary_time(run, "start_room_at")
@@ -278,8 +294,9 @@ def _recovery_outcome(run):
     status = run.get("threshold_status")
     if status == "not_reached" and run.get("coverage_gap") is False:
         return "censored", None
-    crossing = _summary_time(run, "first_23_5_at")
-    gap = run.get("gap_at_first_23_5")
+    custom = run.get("room_goal_c", 23.5) != 23.5
+    crossing = _summary_time(run, "first_goal_at" if custom else "first_23_5_at")
+    gap = run.get("gap_at_first_goal" if custom else "gap_at_first_23_5")
     if gap is None:  # Older summaries only recorded gaps over the whole run.
         gap = run.get("coverage_gap")
     if status == "reached" and gap is False and crossing is not None and ack <= crossing <= end:
@@ -287,7 +304,7 @@ def _recovery_outcome(run):
     return missing
 
 
-def recovery_forecast(history, *, instance_id, band, requested_at):
+def recovery_forecast(history, *, instance_id, band, requested_at, home=DEFAULTS.home, away=DEFAULTS.away):
     """Snapshot an upper bound on the median of the last ten same-band scheduled runs.
 
     The parent marks unassisted runs recovery_clean=True and interventions False.
@@ -298,6 +315,10 @@ def recovery_forecast(history, *, instance_id, band, requested_at):
     for run in history:
         if (not isinstance(run, dict) or not band or run.get("band") != band
                 or run.get("source") != "scheduled" or run.get("recovery_clean") is False):
+            continue
+        conditions = run.get("conditions") or {}
+        if (not isinstance(conditions, dict) or conditions.get("home_c", DEFAULTS.home) != home
+                or conditions.get("away_c", DEFAULTS.away) != away):
             continue
         key = run.get("instance_id")
         end = _summary_time(run, "ended_at")

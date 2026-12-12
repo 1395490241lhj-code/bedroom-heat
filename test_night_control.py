@@ -84,6 +84,87 @@ class NightControlTests(BoostControllerFixture):
         self.assertEqual(self.c._night_session["writes"], {})
         return row
 
+    async def test_a_reply_after_the_configured_wake_time_cannot_start_a_session(self):
+        self.f.now = at(7, 59)
+        self.unit()
+        self.f.state(sensor.ROOM, "20.8", unit_of_measurement="°C")
+
+        def delayed(domain, service, data, **kw):
+            if domain == "ai_task":
+                self.f.now += 61
+                return {"data": self.answer}
+
+        self.f.calls.side_effect = delayed
+        result = await self.decide()
+        self.assertFalse(result["applied"])
+        self.assertEqual(self.commands(), [])
+        self.assertIsNone(self.c._night_session)
+
+    async def test_save_and_retry_cannot_carry_commands_across_the_priority_switch(self):
+        for during_save in (True, False):
+            with self.subTest(during_save=during_save):
+                self.setUp()
+                self.c._prefs = sensor.Preferences.parse({"switch": "22:01", "first_priority": "bedroom",
+                                                          "second_priority": "living_room"})
+                if during_save:
+                    self.f.during_save = lambda: setattr(self.f, "now", at(22, 1))
+                row = await self.decide()
+                await self.tick(125)
+                self.assertEqual(self.commands(), [] if during_save else [RAISE, FAN_UP])
+                self.assertEqual(row["applied"], not during_save)
+
+    async def test_erv_cannot_turn_off_when_saving_crosses_an_early_wake(self):
+        self.c._prefs = sensor.Preferences.parse({"switch": "21:30", "wake": "22:01"})
+        self.f.state(sensor.ERV, "on")
+        record = self.c._night_erv = {"key": at(17), "want": "off", "attempts": 0}
+        self.f.during_save = lambda: setattr(self.f, "now", at(22, 1))
+        await self.c._night_erv_send(record, self.f.now, "on")
+        self.assertFalse(any(c.args[0] == "switch" for c in self.f.calls.await_args_list))
+
+    async def test_configured_sleep_boundary_and_wake_restore(self):
+        self.c._prefs = sensor.Preferences.parse({"start": "21:45", "switch": "23:30", "wake": "06:15",
+                                                  "first_priority": "bedroom", "second_priority": "living_room",
+                                                  "sleep_low": 21, "sleep_high": 22})
+        self.unit(low=25, wall=24.2)
+        self.f.state(sensor.ROOM, "22.2", unit_of_measurement="°C")
+        self.answer = {"setpoint": 25.5, "fan": "auto", "reason": "fixture"}
+        row = await self.decide()
+        self.assertEqual(row["inputs"]["priority"], "bedroom")
+        self.assertEqual(self.commands(), [("set_temperature", 24.0, 30)])
+        self.assertEqual(self.c._night_session["key"], at(21, 45))
+        await self.report(target_temp_low=24)
+        self.f.now = at(23, 28)
+        self.unit(low=24)
+        self.f.state(sensor.ROOM, "22.2", unit_of_measurement="°C")
+        await self.decide()
+        self.f.now = at(23, 30)
+        self.assertTrue(self.c._night_handover(self.f.now, self.c._night_clock()))
+        self.f.now = at(6, 14, day=3)
+        await self.tick(60, room=22.2)
+        self.assertEqual(self.commands()[-1], ("set_temperature", 25, 30))
+        await self.report(target_temp_low=25)
+        self.assertIsNone(self.c._night_session)
+
+    async def test_owner_pause_can_be_extended_without_affecting_other_controllers(self):
+        self.c._prefs = sensor.Preferences.parse({"manual_minutes": 45})
+        await self.applied()
+        await self.report(target_temp_low=23.0)
+        self.f.now += 31 * 60
+        self.assertTrue(self.c._night_stopped())
+        self.f.now += 14 * 60
+        self.assertFalse(self.c._night_stopped())
+
+    async def test_manual_deadline_survives_changes_to_the_next_hold_duration(self):
+        legacy = {"at": self.f.now, "owner": True}
+        self.c._prefs = sensor.Preferences.parse({"manual_minutes": 90})
+        extended = self.c._manual_stop(self.f.now)
+        self.f.now += 31 * 60
+        self.assertFalse(self.c._night_holds(legacy))
+        self.c._prefs = sensor.Preferences.parse({})
+        self.assertTrue(self.c._night_holds(extended))
+        self.f.now += 59 * 60
+        self.assertFalse(self.c._night_holds(extended))
+
     async def test_proposal_is_applied_recorded_and_confirmed_by_read_back(self):
         row = await self.applied()
         self.assertEqual((row["applied"], row["why"], row["source"], row["entity"]), (True, None, "ai", ENTITY))

@@ -5,7 +5,7 @@
 从仓库根目录运行。该组测试使用 Python 自带的测试框架，替代 Home Assistant 的设备和服务接口。验证过的本地解释器是 Python 3.15。
 
 ```sh
-python3 -B -m unittest test_night test_night_control test_living_balance test_replay_balance test_entity_config test_config_entry test_preheat_target test_humidity_policy test_humidifier_core
+python3 -B -m unittest test_preferences test_night test_night_control test_living_balance test_replay_balance test_entity_config test_config_entry test_preheat_target test_humidity_policy test_humidifier_core test_release
 ```
 
 这一步检查温度边界、持续偏热的证据、重新上报与过期、设备映射、手动接管、异步执行后的复核和回放。单独运行它无法确认 Home Assistant 是否能加载平台。
@@ -15,9 +15,10 @@ python3 -B -m unittest test_night test_night_control test_living_balance test_re
 从仓库根目录执行以下命令。脚本只读取指定的集成文件，检查 Python、JSON、翻译、图标、清单和 ZIP 内容。ZIP 根目录直接包含 `manifest.json`。Marketplace 和 HACS 从所选版本的组件目录安装，ZIP 用于手动下载。两条路径应交付相同的文件。
 
 ```sh
-git archive --format=zip --prefix=bedroom-heat/ -o dist-source.zip HEAD
-python3 -B build_release.py --version 1.15.0b2 --source-archive dist-source.zip
-(cd dist/1.15.0b2 && shasum -a 256 -c SHA256SUMS)
+mkdir -p dist
+git archive --format=zip --prefix=bedroom-heat/ -o dist/source.zip HEAD
+python3 -B build_release.py --version 1.16.0b1 --source-archive dist/source.zip
+(cd dist/1.16.0b1 && shasum -a 256 -c SHA256SUMS)
 ```
 
 同一目录只允许重复生成完全相同的 ZIP 和校验值。构建已提交版本时传入 Git 源码归档，脚本会核对集成目录的全部文件，防止商店多装或少装。开发期间可省略源码归档并通过 `--output` 指定单独的目录。
@@ -29,7 +30,7 @@ python3 -B build_release.py --version 1.15.0b2 --source-archive dist-source.zip
 先在本机准备好与目标系统对应的 Home Assistant Docker 镜像。从 `docker image ls` 中选取本地名称、标签或镜像 ID。以下命令使用 shell 变量 `HA_IMAGE` 指定该镜像。
 
 ```sh
-python3 -B verify_ha.py --image "${HA_IMAGE}" --package dist/1.15.0b2/bedroom_heat.zip --source-archive dist-source.zip
+python3 -B verify_ha.py --image "${HA_IMAGE}" --package dist/1.16.0b1/bedroom_heat.zip --source-archive dist/source.zip
 python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 ```
 
@@ -39,7 +40,7 @@ python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 | --- | --- |
 | `unit` | 单元测试、控制权冲突、离线回放与预测 |
 | `startup` | 加载集成、注册辅助实体、模拟 AI 路由、重启后恢复原行程 |
-| `config` | 全新配置、翻译、重命名、重配、行程重启、旧 YAML 迁移和回退 |
+| `config` | 全新配置、翻译、重命名、重配、行程重启、旧 YAML 迁移和回退、每周时间表、跨午夜、偏好保存与取消、设备变更和恢复冲突 |
 | `marketplace` | 使用 HA 2026.11.3 内置的商店代码检查目录识别、提取结果和清单。传入源码归档时对照真实的 Git 文件树 |
 | `arrival` | 第一人到家、状态交接、客厅连续上报和卧室达标时收热 |
 | `cold` | 低温保护、读数失效、手动操作、设备断开与恢复 |
@@ -75,7 +76,8 @@ python3 -B replay_balance.py --since 2025-01-01T17:00:00+00:00 < /path/outside-r
 }
 ```
 
-- 两个数组各自按 `at` 递增排列，时间单位为 Unix 秒。按观测地的当地时间填写 `priority`，傍晚为 `living_room`，夜里为 `bedroom`。
+- 两个数组各自按 `at` 递增排列，时间单位为 Unix 秒。按观测时实际优先房间填写 `priority`，客厅为 `living_room`，卧室为 `bedroom`。
+- 偏好有改动时，给每条报告和计时行带上当时生效的 `sleep_low_c`、`sleep_high_c` 以及 `living_limit_c` 或 `bedroom_limit_c`。省略的字段按默认值解读。`bedroom_below_22` 始终统计低于 22°C 的次数，`hot_and_cold` 使用当时的阻升线和睡眠下限。
 - `observe_only` 表示只登记一次实测。`tick` 表示检查此刻能否收热，不能把同一读数反复算作新上报。其他行会先登记再判断。
 - 只为检查时点填入当时已知且有效的读数。过期、无效或无法查证的值用 `null`。保留中途降温、不可用和时段切换记录，避免把两段高温误连在一起。
 - 回放只统计可能触发的时刻。同一段持续高温最多算一次。真实系统还会核对控制权、手动操作、近期指令和设备反馈。改变早先设定后，后续室温也会变化。

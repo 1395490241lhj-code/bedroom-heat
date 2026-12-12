@@ -10,6 +10,24 @@ def row(at, living, bedroom, setpoint=25):
 
 
 class ReplayTests(unittest.TestCase):
+    def test_uses_the_bands_in_force_at_each_sample_without_lending_hot_time(self):
+        from datetime import datetime, timezone
+
+        from custom_components.bedroom_heat import night
+        from custom_components.bedroom_heat.preferences import Preferences
+
+        prefs = Preferences.parse({"sleep_low": 21, "sleep_high": 22, "living_limit": 24})
+        when = datetime(2026, 12, 7, 19, 0, tzinfo=timezone.utc)
+        inputs = night.snapshot(0, when, room=21.5, room_at=0, living=24.4, living_at=0,
+                                wall=24, low=25, high=30, fan="auto", outside=None, presence="home",
+                                prefs=prefs)
+        self.assertNotIn("returns", inputs)
+        summary = replay([{"at": 0, "inputs": inputs}])["living_room"]
+        self.assertEqual((summary["hot"], summary["hot_and_cold"], summary["bedroom_below_22"]), (1, 0, 1))
+        reports = [row(0, 25.1, 22.1)["inputs"] | {"at": 0},
+                   inputs | {"at": 600}, inputs | {"at": 1200}]
+        self.assertEqual(list(opportunities(reports)), [(1200, "living_room", 24)])
+
     def test_excludes_future_measurements_and_preserves_history_at_cutoff(self):
         cases = [row(0, 25.1, 21.9), row(1800, 25.6, 22.3)]
         summary = replay(cases, since=1800)

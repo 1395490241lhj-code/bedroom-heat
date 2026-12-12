@@ -5,6 +5,14 @@ import json
 import sys
 
 from custom_components.bedroom_heat import night
+from custom_components.bedroom_heat.preferences import DEFAULTS, Preferences
+
+
+def bands(inputs):
+    """Older records omit these fields and always used the original bands."""
+    return Preferences.parse({key: inputs[key + "_c"]
+                              for key in ("sleep_low", "sleep_high", "living_limit", "bedroom_limit")
+                              if key + "_c" in inputs})
 
 
 def replay(decisions, since=None):
@@ -28,12 +36,13 @@ def replay(decisions, since=None):
                 or not night._number(living) or not night._number(room)):
             continue
         result = counts[phase]
-        limit = night.LIVING_HOLD if phase == "living_room" else night.LIVING_LIMIT
+        prefs = bands(inputs)
+        limit = night.living_limit(phase == "living_room", prefs)
         result["samples"] += 1
         result["hot"] += living >= limit
-        result["bedroom_below_22"] += room < night.ROOM_GOAL
-        result["hot_and_cold"] += living >= limit and room < night.ROOM_GOAL
-        result["rising"] += night.living_rising(inputs, history)
+        result["bedroom_below_22"] += room < DEFAULTS.sleep_low
+        result["hot_and_cold"] += living >= limit and room < prefs.sleep_low
+        result["rising"] += night.living_rising(inputs, history, prefs)
     return counts
 
 
@@ -47,6 +56,9 @@ def opportunities(reports):
             raise ValueError("Expected reports in chronological order")
         previous = now
         phase = row.get("priority")
+        prefs = bands(row)
+        if prefs != heat.prefs:
+            heat = night.LivingHeat(prefs)
         evening = phase == "living_room"
         living = row.get("living_c") if phase in ("living_room", "bedroom") else None
         if not row.get("tick"):

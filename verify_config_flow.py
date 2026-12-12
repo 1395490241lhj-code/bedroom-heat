@@ -73,7 +73,142 @@ async def exercise(case):
                                           {"entity_id": entity_id, **args}, blocking=True)
             await hass.async_block_till_done()
 
-        if case == "restart":
+        if case == "preferences":
+            hass.states.async_set("weather.fixture", "cloudy", {"temperature": -10, "temperature_unit": "°C"})
+            hass.states.async_set("humidifier.fixture", "on", HUMIDIFIER)
+            devices = SETTINGS | {"weather": "weather.fixture", "humidifier": "humidifier.fixture", "preheat_cap": 24.5}
+            result = await submit(await start(), devices)
+            entry = result["result"]
+            status = await loaded(entry)
+            options = entries.options
+            form = await options.async_init(entry.entry_id)
+            assert form["step_id"] == "init"
+
+            async def check_labels(current):
+                for language in ("en", "zh-Hans"):
+                    texts = await translation.async_get_translations(hass, language, "options", {DOMAIN})
+                    prefix = "component.bedroom_heat.options.step." + current["step_id"] + ".data."
+                    for field in current["data_schema"].schema:
+                        assert texts[prefix + str(field)]
+                    assert texts["component.bedroom_heat.options.error.busy"]
+
+            await check_labels(form)
+            for language in ("en", "zh-Hans"):
+                texts = await translation.async_get_translations(hass, language, "selector", {DOMAIN})
+                for room in ("living_room", "bedroom"):
+                    assert texts["component.bedroom_heat.selector.priority.options." + room]
+            weekly = {"mon": "16:45:00", "sat": "12:15:00"}
+            window = {"start": "21:05:00", "switch": "01:15:00", "wake": "09:15:00",
+                      "first_priority": "bedroom", "second_priority": "living_room"}
+            temps = {"away": 20.0, "home": 23.0, "sleep_low": 21.0, "sleep_high": 22.5,
+                     "living_limit": 23.5, "bedroom_limit": 24.3, "manual_minutes": 45}
+
+            async def step(data):
+                return await options.async_configure(form["flow_id"], data)
+
+            form = await step(weekly)
+            assert form["step_id"] == "night"
+            await check_labels(form)
+            form = await step({**window, "switch": "12:45:00"})
+            assert form["errors"].get("base") and form["step_id"] == "night", form
+            form = await step(window)
+            assert form["step_id"] == "comfort" and not entry.options.get("preferences")
+            await check_labels(form)
+            form = await step(temps | {"sleep_high": 21.0})
+            assert form["errors"].get("base") and not entry.options.get("preferences")
+            form = await step(temps | {"home": 22.5, "away": 22.5})
+            assert form["errors"].get("base") and not calls
+            form = await step(temps | {"home": 25})
+            assert form["errors"]["base"] == "invalid_home" and not calls
+            attrs = dict(hass.states.get("climate.fixture").attributes)
+            hass.states.async_set("climate.fixture", "heat", attrs | {"min_temp": 21})
+            form = await step(temps)
+            assert form["errors"]["base"] == "device_limits" and not entry.options.get("preferences")
+            hass.states.async_set("climate.fixture", "heat", attrs)
+            await invoke(entry.runtime_data.humidifier["window_type"].entity_id, "select_option", option="Low-E")
+            await invoke(status._mode, "select_option", option="自动")
+            form = await step(temps)
+            assert form["errors"]["base"] == "busy" and not entry.options.get("preferences")
+            await invoke(status._mode, "select_option", option="暂停")
+            done = await step(temps)
+            assert done["type"] == "create_entry", done
+            changed = await loaded(entry)
+            assert changed is not status and not calls and entry.options["window_type"] == "Low-E"
+            assert changed._prefs.away == 20 and changed._prefs.home == 23 and changed._prefs.manual_minutes == 45
+            assert hass.states.is_state(changed._mode, "暂停") and hass.states.is_state(changed._ai, "仅本地")
+            assert entry.options["preferences"]["returns"] == {"mon": "16:45", "sat": "12:15"}
+            # A new thermostat must also support the saved home and away pair.
+            ctx = {"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+            hass.states.async_set("climate.other", "heat", attrs | {"min_temp": 20.5})
+            bad = await submit(await flow.async_init(DOMAIN, context=ctx), devices | {"thermostat": "climate.other"})
+            assert bad["errors"]["thermostat"] == "device_limits" and not calls
+            flow.async_abort(bad["flow_id"])
+            form = await options.async_init(entry.entry_id)
+            assert {str(k): k.description.get("suggested_value") for k in form["data_schema"].schema
+                    if k.description and k.description.get("suggested_value")} == weekly
+            # An intentionally empty week disables routine preheating. Cancelling before Save preserves it.
+            form = await step({})
+            options.async_abort(form["flow_id"])
+            assert len(entry.options["preferences"]["returns"]) == 2
+            form = await options.async_init(entry.entry_id)
+            form = await step({})
+            form = await step(window)
+            done = await step(temps)
+            assert done["type"] == "create_entry"
+            changed = await loaded(entry)
+            assert entry.options["preferences"]["returns"] == {} and not calls
+            await invoke(changed._mode, "select_option", option="自动")
+            await invoke(changed._departure, "press")
+            assert changed._trip and changed._due(changed._trip.left) is None
+            assert len(calls) == 1 and calls[0][:2] == ("climate", "set_temperature"), calls
+            assert calls[0][2]["target_temp_low"] == 20 and calls[0][2]["target_temp_high"] == 31
+            hass.states.async_set("climate.fixture", "heat", {
+                "current_temperature": 21.0, "target_temp_low": 20.0, "target_temp_high": 31})
+            await hass.async_block_till_done()
+            await invoke(changed._arrival, "press")
+            assert [p[2]["target_temp_low"] for p in calls] == [20, 23], calls
+        elif case == "preferences_guards":
+            result = await submit(await start(), SETTINGS)
+            entry = result["result"]
+            status = await loaded(entry)
+            options = entries.options
+
+            async def comfort_form():
+                form = await options.async_init(entry.entry_id)
+                form = await options.async_configure(form["flow_id"], {"fri": "18:00:00"})
+                return await options.async_configure(form["flow_id"], {
+                    "start": "19:00:00", "switch": "22:30:00", "wake": "07:00:00",
+                    "first_priority": "living_room", "second_priority": "bedroom"})
+
+            comfort = {"away": 21, "home": 25, "sleep_low": 22, "sleep_high": 23,
+                       "living_limit": 24, "bedroom_limit": 25, "manual_minutes": 60}
+            form = await comfort_form()
+            old = await store.async_load()
+            await store.async_save(old | {"night_erv": {"want": "on"}})
+            blocked = await options.async_configure(form["flow_id"], comfort)
+            assert blocked["errors"]["base"] == "busy" and "preferences" not in entry.options
+            await store.async_save(old)
+            done = await options.async_configure(form["flow_id"], comfort)
+            assert done["type"] == "create_entry"
+            status = await loaded(entry)
+            assert status._prefs.home == 25
+            ctx = {"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+            form = await submit(await flow.async_init(DOMAIN, context=ctx), SETTINGS | {"preheat_cap": 24})
+            assert form["errors"]["preheat_cap"] == "below_home"
+            draft = await comfort_form()
+            done = await submit(form, SETTINGS | {"thermostat": "climate.other"})
+            assert done["reason"] == "reconfigure_successful"
+            await loaded(entry)
+            stale = await options.async_configure(draft["flow_id"], comfort | {"home": 24})
+            assert stale["type"] == "abort" and stale["reason"] == "changed"
+            assert entry.options["preferences"]["home"] == 25 and not calls
+        elif case == "preferences_restart":
+            entry, = entries.async_entries(DOMAIN)
+            status = await loaded(entry)
+            assert status._prefs.home == 23 and status._prefs.away == 20 and status._prefs.manual_minutes == 45
+            assert not entry.options["preferences"]["returns"] and entry.options["window_type"] == "Low-E"
+            assert not calls, calls
+        elif case == "restart":
             entry, = entries.async_entries(DOMAIN)
             status = await loaded(entry)
             assert status._trip and status._samples == 3
@@ -82,6 +217,14 @@ async def exercise(case):
             assert not calls
             await invoke(status._mode, "select_option", option="暂停")
             assert not status._trip
+        elif case == "yaml_preferences":
+            assert (await start())["reason"] == "yaml_active" and not calls
+            await invoke("input_select.bedroom_heat_control", "select_option", option="自动")
+            await invoke("input_button.bedroom_heat_departure", "press")
+            assert len(calls) == 1 and calls[0][2]["target_temp_low"] == 20
+            saved = await store.async_load()
+            assert saved["preferences"]["returns"] == {"fri": "16:30"}
+            assert saved["preferences"]["home"] == 23 and saved["preferences"]["manual_minutes"] == 45
         elif case in ("yaml", "rollback"):
             assert (await start())["reason"] == "yaml_active"
             control = next(s for s in hass.states.async_all("sensor")
@@ -260,7 +403,8 @@ async def exercise(case):
 
 def run():
     for cases in (("new", "restart"), ("yaml", "migrate", "rollback"), ("humidifier",),
-                  ("yaml", "migrate_humidifier")):
+                  ("yaml", "migrate_humidifier"), ("preferences", "preferences_restart"),
+                  ("preferences_guards",), ("yaml_preferences",)):
         with TemporaryDirectory(prefix="bedroom-ui-") as directory:
             dest = Path(directory)
             shutil.copytree(ROOT / "custom_components" / DOMAIN, dest / "custom_components" / DOMAIN)
@@ -272,6 +416,14 @@ def run():
                 helpers = example.split("\nsensor:")[0] if case in ("migrate", "migrate_humidifier") else ""
                 if case in ("yaml", "rollback"):
                     helpers = example
+                elif case == "yaml_preferences":
+                    helpers = example + """
+    preferences:
+      returns: {fri: "16:30"}
+      away: 20
+      home: 23
+      manual_minutes: 45
+"""
                 (dest / "configuration.yaml").write_text(BASE + helpers)
                 subprocess.run([sys.executable, "-B", "verify_config_flow.py", case], check=True, cwd=dest)
 

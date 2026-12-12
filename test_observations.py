@@ -331,6 +331,26 @@ class ObservationTests(unittest.TestCase):
 class RecoveryTests(unittest.TestCase):
     band = "22–23"
 
+    def test_nondefault_recovery_uses_its_own_threshold_and_matching_household_settings(self):
+        rows = []
+        for day in range(3):
+            t = T + day * 86400
+            active = HeatingObservation.start(
+                source="scheduled", instance_id=str(day), started_at=t, target=25, band=self.band,
+                conditions={"home_c": 25.0, "away_c": 20.0, "room_goal_c": 24.5})
+            active.readback(25, t, now=t, room=23.5, room_at=t)
+            self.assertEqual(active.finish(now=t, reason="preliminary")["threshold_status"], "not_reached")
+            active.observe(24.5, t + 300, now=t + 300)
+            active = HeatingObservation.from_dict(json.loads(json.dumps(active.to_dict())))
+            summary = active.finish(now=t + 360, reason="end")
+            self.assertEqual(summary["time_to_goal_s"], 300)
+            self.assertEqual(summary["time_to_23_5_s"], 0)
+            rows.append(summary | {"recovery_clean": True})
+        self.assertEqual(self.forecast(rows)["run_count"], 0)
+        snapshot = observations.recovery_forecast(
+            rows, instance_id="new", requested_at=T + 5 * 86400, band=self.band, home=25, away=20)
+        self.assertEqual(snapshot["forecast_minutes"], 5)
+
     def run_summary(self, day, minutes, *, gap=False, tail_gap=False):
         start = T + day * 86400
         ack = start + 120

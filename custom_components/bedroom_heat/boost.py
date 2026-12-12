@@ -61,7 +61,8 @@ class Boost:
 
 
 class ColdControl:
-    def __init__(self, data, now, *, records=None):
+    def __init__(self, data, now, *, records=None, away=AWAY):
+        self.away = away
         self.run = Boost(**data["boost"]) if data.get("boost") else None
         self.blocked = data.get("cold_blocked", False)
         block = data.get("cold_block") or {}
@@ -165,13 +166,13 @@ class ColdControl:
         high = setpoint(after.attributes.get("target_temp_high"))
         fan = after.attributes.get("fan_mode")
         if (after.context.user_id or after.state != "heat" or high not in (None, command["high"])
-                or fan not in (None, command["fan"]) or low not in (None, AWAY, command["from"])
+                or fan not in (None, command["fan"]) or low not in (None, self.away, command["from"])
                 or (before.state == "heat" and not before.attributes.get("restored")
-                    and (previous not in (None, AWAY, command["from"])
-                         or (previous == AWAY and low == command["from"])))):
+                    and (previous not in (None, self.away, command["from"])
+                         or (previous == self.away and low == command["from"])))):
             self.cancelled_restore = None
             return False
-        if low != AWAY:
+        if low != self.away:
             return False
         if complete_range(after.attributes):
             self.cancelled_restore = None
@@ -185,7 +186,7 @@ class ColdControl:
 
     async def pause(self, sensor, now):
         b = self.run
-        if b.phase == "restoring" and b.attempts and b.sent_to == AWAY:
+        if b.phase == "restoring" and b.attempts and b.sent_to == self.away:
             self.cancelled_restore = {"from": b.restore_from, "high": b.high, "fan": b.fan}
         await self.finish(sensor, now, "手动暂停 · 保留当前设定", interrupted=True)
 

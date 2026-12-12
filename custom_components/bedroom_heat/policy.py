@@ -3,12 +3,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from math import ceil, isfinite
 
-AWAY = 21.5  # Away setback.
-TARGET = 24.0
-COMFORT = 23.0  # Upper comfort boundary for the bedroom.
-ARRIVAL_COLD = 22.5  # A bedroom below this at the expected arrival asks for more lead next time.
+from .preferences import DEFAULTS, local_time
+
+AWAY = DEFAULTS.away
+TARGET = DEFAULTS.home
 PREHEAT_CAP = 25.5  # Highest return-preheat setpoint. Matches the night control maximum.
-PREHEAT_ROOM = 23.0  # A bedroom this warm needs no more than TARGET.
 MAX_TRIP_SECONDS = 36 * 3600
 LEARNING_BANDS = ("30", "60", "75")
 
@@ -21,6 +20,24 @@ def complete_range(attrs):
     low = setpoint(attrs.get("target_temp_low"))
     high = setpoint(attrs.get("target_temp_high"))
     return not attrs.get("restored") and low is not None and high is not None and low <= high
+
+
+def supports_targets(attrs, *targets):
+    """Respect limits reported by the controller, including a changed step after setup."""
+    low, high, step = (attrs.get(key) for key in ("min_temp", "max_temp", "target_temp_step"))
+    if any(v is not None and setpoint(v) is None for v in (low, high, step)):
+        return False
+    for target in targets:
+        if (setpoint(target) is None or (low is not None and target < low)
+                or (high is not None and target > high)):
+            return False
+        if step is not None:
+            if step <= 0:
+                return False
+            ticks = (target - (low or 0)) / step
+            if not isfinite(ticks) or abs(ticks - round(ticks)) > 1e-6:
+                return False
+    return True
 
 
 @dataclass
@@ -38,36 +55,36 @@ class Trip:
     target: float = TARGET  # The preheat setpoint of this trip. See preheat_target.
 
 
-def preheat_target(room, wall, high):
+def preheat_target(room, wall, high, prefs=DEFAULTS):
     """Setpoint for the return preheat, in °C.
 
-    The thermostat starts heating only about a degree below its setpoint, so TARGET starts
-    nothing while the wall reads 23.5 or more. A bedroom below PREHEAT_ROOM then gets the
-    lowest setpoint that heats, up to PREHEAT_CAP and the thermostat's upper bound.
+    With a cold bedroom, use the lowest reachable heating value above the normal target.
+    The per-installation ceiling is applied by the controller.
     """
-    if (setpoint(room) is None or room >= PREHEAT_ROOM or setpoint(wall) is None
+    if (setpoint(room) is None or room >= prefs.comfort or setpoint(wall) is None
             or not 5 <= wall <= 40 or setpoint(high) is None):
-        return TARGET
-    return max(TARGET, min(ceil((wall + 1) * 2) / 2, int(min(PREHEAT_CAP, high) * 2) / 2))
+        return prefs.home
+    return max(prefs.home, min(ceil((wall + 1) * 2) / 2, int(min(PREHEAT_CAP, high) * 2) / 2))
 
 
-def arrival(left: datetime, override: datetime | None) -> float | None:
-    """A dated override belongs to this departure; weekdays default to same-day 17:30 local time."""
+def arrival(left: datetime, override: datetime | None, prefs=DEFAULTS) -> float | None:
+    """A valid dated override wins, otherwise use only the departure day in local time."""
     if override and 0 < override.timestamp() - left.timestamp() <= MAX_TRIP_SECONDS:
         return override.timestamp()
-    regular = left.replace(hour=17, minute=30, second=0, microsecond=0)
-    if left.weekday() < 5 and regular > left:
-        return regular.timestamp()
-    return None
-
-
-def learning_band(room: float | None) -> str | None:
-    """Base lead before trend or correction. Capture once when heating starts."""
-    if room is None or not isfinite(room) or room >= TARGET:
+    scheduled = prefs.returns[left.weekday()]
+    if scheduled is None:
         return None
-    if room <= 22:
+    regular = local_time(left.date(), scheduled, left.tzinfo)
+    return regular.timestamp() if regular.timestamp() > left.timestamp() else None
+
+
+def learning_band(room: float | None, prefs=DEFAULTS) -> str | None:
+    """Base lead before trend or correction. Capture once when heating starts."""
+    if room is None or not isfinite(room) or room >= prefs.home:
+        return None
+    if room <= prefs.home - 2:
         return "75"
-    if room <= 23:
+    if room <= prefs.comfort:
         return "60"
     return "30"
 
@@ -82,11 +99,11 @@ def validate_band_corrections(stored, legacy=0) -> dict[str, int]:
     return {key: values[key] if valid(values.get(key)) else fallback for key in LEARNING_BANDS}
 
 
-def lead_minutes(room: float | None, trend: float | None, correction: int | dict[str, int]) -> int:
+def lead_minutes(room: float | None, trend: float | None, correction: int | dict[str, int], prefs=DEFAULTS) -> int:
     """Accept a validated band map or a legacy scalar correction in minutes."""
-    band = learning_band(room)
+    band = learning_band(room, prefs)
     if band is None:
-        if room is not None and room >= TARGET:
+        if room is not None and room >= prefs.home:
             return 15 if trend is not None and trend <= -0.4 else 0
         return 60
     base = int(band)
@@ -97,18 +114,18 @@ def lead_minutes(room: float | None, trend: float | None, correction: int | dict
     return max(15, min(90, base + correction))
 
 
-def learn_correction(trip: Trip, room: float, correction: int) -> int:
+def learn_correction(trip: Trip, room: float, correction: int, prefs=DEFAULTS) -> int:
     if trip.mixed:
         return correction
-    if room < ARRIVAL_COLD:
+    if room < prefs.home - 1.5:
         return min(20, correction + 5)
-    if room >= COMFORT and trip.reached and trip.reached <= trip.due - 15 * 60:
+    if room >= prefs.comfort and trip.reached and trip.reached <= trip.due - 15 * 60:
         return max(-10, correction - 5)
     return correction
 
 
-def learn_band_corrections(trip: Trip, room: float, corrections: dict[str, int]) -> dict[str, int]:
+def learn_band_corrections(trip: Trip, room: float, corrections: dict[str, int], prefs=DEFAULTS) -> dict[str, int]:
     """Apply an eligible arrival outcome only to the recorded start band."""
     if not trip.learn or trip.band not in LEARNING_BANDS:
         return corrections
-    return {**corrections, trip.band: learn_correction(trip, room, corrections[trip.band])}
+    return {**corrections, trip.band: learn_correction(trip, room, corrections[trip.band], prefs)}

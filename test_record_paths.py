@@ -34,7 +34,7 @@ sensor = load_controller()
 REAL_PREHEAT_TARGET = sensor.preheat_target
 # The cases built on this module run the trip state machine at the base 24°C. test_preheat_target
 # covers a preheat that is raised because the wall is too warm for 24°C to start heating.
-sensor.preheat_target = lambda room, wall, high: sensor.TARGET
+sensor.preheat_target = lambda room, wall, high, prefs: prefs.home
 START = 1_800_000_000
 
 

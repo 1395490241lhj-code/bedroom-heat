@@ -1,10 +1,12 @@
 """User-confirmed device mapping without service calls, helper creation or Store writes."""
-from homeassistant.config_entries import ConfigFlow
+from homeassistant.config_entries import ConfigFlow, OptionsFlowWithReload
+from homeassistant.core import callback
 from homeassistant.helpers import selector
 from homeassistant.helpers.storage import Store
 
 from .config import vol
-from .policy import PREHEAT_CAP, TARGET, complete_range, setpoint
+from .policy import PREHEAT_CAP, TARGET, complete_range, setpoint, supports_targets
+from .preferences import DAYS, PRIORITIES, RANGES, Preferences
 from .settings import DOMAIN, bindings, check_store, legacy_ready, pending
 
 DOMAINS = {"thermostat": "climate", "bedroom_sensor": "sensor", "living_sensor": "sensor",
@@ -60,6 +62,11 @@ def validate(hass, data, previous=None):
 class BedroomHeatFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry):
+        return HouseholdOptions()
+
     async def async_step_user(self, user_input=None):
         if self.hass.data.get(DOMAIN) == "yaml":
             return self.async_abort(reason="yaml_active")
@@ -77,6 +84,13 @@ class BedroomHeatFlow(ConfigFlow, domain=DOMAIN):
             if entry:
                 data["reuse_helpers"] = entry.data.get("reuse_helpers", False)
             errors = validate(self.hass, data, entry.data if entry else None)
+            if entry and not errors:
+                prefs = Preferences.parse(entry.options.get("preferences", {}))
+                attrs = self.hass.states.get(data["thermostat"]).attributes
+                if data["preheat_cap"] < prefs.home:
+                    errors["preheat_cap"] = "below_home"
+                if not supports_targets(attrs, prefs.away, prefs.home):
+                    errors["thermostat"] = "device_limits"
             if not errors:
                 saved = await Store(self.hass, 1, "bedroom_heat.trip").async_load() or {}
                 runtime = getattr(entry, "runtime_data", None)
@@ -107,3 +121,82 @@ class BedroomHeatFlow(ConfigFlow, domain=DOMAIN):
             data_schema=self.add_suggested_values_to_schema(fields(not entry), suggested),
             errors=errors,
         )
+
+
+class HouseholdOptions(OptionsFlowWithReload):
+    """Collect the weekly schedule and comfort settings before a single checked save."""
+
+    def _form(self, step, fields, values, error=None):
+        return self.async_show_form(
+            step_id=step,
+            data_schema=self.add_suggested_values_to_schema(vol.Schema(fields), values),
+            errors={"base": error} if error else {},
+        )
+
+    async def async_step_init(self, user_input=None):
+        if user_input is None:
+            entry = self.config_entry
+            self._original = entry.options.get("preferences", {})
+            self._draft = Preferences.parse(self._original).as_dict()
+            self._devices = entry.data
+        values = {day: value + ":00" for day, value in self._draft["returns"].items()}
+        error = None
+        if user_input is not None:
+            values = {k: v for k, v in user_input.items() if v not in (None, "")}
+            try:
+                self._draft["returns"] = Preferences.parse({"returns": values}).as_dict()["returns"]
+            except ValueError as exc:
+                error = str(exc)
+            else:
+                return await self.async_step_night()
+        return self._form("init", {vol.Optional(day): selector.TimeSelector() for day in DAYS}, values, error)
+
+    async def async_step_night(self, user_input=None):
+        times = ("start", "switch", "wake")
+        priorities = ("first_priority", "second_priority")
+        values = {key: self._draft[key] + ":00" for key in times}
+        values.update({key: self._draft[key] for key in priorities})
+        error = None
+        if user_input is not None:
+            values.update(user_input)
+            try:
+                self._draft = Preferences.parse({**self._draft, **values}).as_dict()
+            except ValueError as exc:
+                error = str(exc)
+            else:
+                return await self.async_step_comfort()
+        fields = {vol.Required(key): selector.TimeSelector() for key in times}
+        fields.update({vol.Required(key): selector.SelectSelector({
+            "options": list(PRIORITIES), "translation_key": "priority", "mode": "dropdown",
+        }) for key in priorities})
+        return self._form("night", fields, values, error)
+
+    async def async_step_comfort(self, user_input=None):
+        entry = self.config_entry
+        values = {key: self._draft[key] for key in RANGES}
+        error = None
+        if user_input is not None:
+            values.update(user_input)
+            try:
+                prefs = Preferences.parse({**self._draft, **values}, preheat_cap=entry.data["preheat_cap"])
+            except ValueError as exc:
+                error = str(exc)
+            else:
+                saved = await Store(self.hass, 1, "bedroom_heat.trip").async_load() or {}
+                runtime = getattr(entry, "runtime_data", None)
+                status = runtime.status if runtime else None
+                unit = self.hass.states.get(entry.data["thermostat"])
+                if entry.options.get("preferences", {}) != self._original or entry.data != self._devices:
+                    return self.async_abort(reason="changed")
+                if not status or not status.can_reconfigure() or pending(saved):
+                    error = "busy"
+                elif unit and not supports_targets(unit.attributes, prefs.away, prefs.home):
+                    error = "device_limits"
+                else:
+                    # Preserve controls changed on the device page while the form was open.
+                    return self.async_create_entry(title="", data={**entry.options, "preferences": prefs.as_dict()})
+        fields = {vol.Required(key): selector.NumberSelector({
+            "min": low, "max": high, "step": step, "mode": "box",
+            "unit_of_measurement": "min" if key == "manual_minutes" else "°C",
+        }) for key, (low, high, step) in RANGES.items()}
+        return self._form("comfort", fields, values, error)

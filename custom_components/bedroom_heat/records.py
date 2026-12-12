@@ -2,7 +2,7 @@
 
 from .cold_policy import WARM
 from .observations import HeatingObservation, MAX_AGE, recovery_error_minutes, recovery_forecast
-from .policy import AWAY, complete_range
+from .policy import AWAY, TARGET, complete_range
 
 MAX_COMPLETED = 200  # per source, so cold runs never displace scheduled recoveries
 
@@ -47,7 +47,8 @@ class RunRecords:
             room=room, room_at=room_at, conditions=conditions, eta=eta, band=band, lead=lead)
         if source == "scheduled":
             obs.conditions["recovery_forecast"] = recovery_forecast(
-                self.completed, instance_id=obs.instance_id, band=band, requested_at=now)
+                self.completed, instance_id=obs.instance_id, band=band, requested_at=now,
+                home=obs.conditions.get("home_c", TARGET), away=obs.conditions.get("away_c", AWAY))
         self.active[source] = obs
 
     def report(self, value, reported_at, now, *, living=False):
@@ -100,7 +101,8 @@ class RunRecords:
             summary["effective_eta_ts"] = eta
         if source == "scheduled":
             flags = ("legacy", "mixed", "ai_start", "rescheduled", "controls_changed", "control_gap", "handoff")
-            summary["recovery_clean"] = ((not interrupted or unconfirmed) and obs.conditions.get("original_target") == AWAY
+            summary["recovery_clean"] = ((not interrupted or unconfirmed)
+                                         and obs.conditions.get("original_target") == obs.conditions.get("away_c", AWAY)
                                          and not any(obs.conditions.get(key) for key in flags))
             summary["recovery_abs_error_minutes"] = recovery_error_minutes(
                 obs.conditions.get("recovery_forecast", {}), summary)
@@ -129,6 +131,8 @@ class RunRecords:
             else:
                 results["到家卧温_°C"] = last.get("revised_eta_room", last["scheduled_room"])
                 results["首次达到23.5°C_分钟"] = _minutes(last["time_to_23_5_s"])
+                if last.get("room_goal_c", 23.5) != 23.5:
+                    results["首次达到本次目标_分钟"] = _minutes(last.get("time_to_goal_s"))
             attrs["最近一次加热结果"] = results
         obs = self.active.get("low_temp") or self.active.get("scheduled")
         if obs is not None:
@@ -141,6 +145,8 @@ class RunRecords:
                 first = obs.first_21_at if cold else obs.first_23_5_at
                 key = "首次达到21°C_分钟" if cold else "首次达到23.5°C_分钟"
                 attrs[key] = _minutes(None if first is None else first - obs.readback_at)
+                if not cold and goal != 23.5:
+                    attrs["首次达到本次目标_分钟"] = _minutes(None if obs.goal_at is None else obs.goal_at - obs.readback_at)
                 attrs["卧室30分钟温升_°C"] = obs.delta_30m
                 attrs["客厅30分钟温升_°C"] = obs.living_delta_30m
                 if room is not None and room_at is not None and 0 <= now - room_at <= MAX_AGE:

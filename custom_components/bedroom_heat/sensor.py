@@ -22,9 +22,10 @@ from . import night
 from .boost import ColdControl
 from .cold_policy import COLD_MINUTES, WARM_MINUTES
 from .observations import forecast_attributes
-from .policy import (AWAY, COMFORT, PREHEAT_ROOM, TARGET, MAX_TRIP_SECONDS, Trip, arrival, lead_minutes, preheat_target,
+from .preferences import DEFAULTS, Preferences
+from .policy import (MAX_TRIP_SECONDS, Trip, arrival, lead_minutes, preheat_target,
                      learning_band, validate_band_corrections, learn_band_corrections,
-                     complete_range, setpoint)
+                     complete_range, setpoint, supports_targets)
 from .presence import HouseholdPresence, LABELS, button_time
 from .config import PLATFORM_SCHEMA
 from .records import RunRecords
@@ -48,7 +49,7 @@ _LOGGER = logging.getLogger(__name__)
 VERSION = json.loads((Path(__file__).parent / "manifest.json").read_text())["version"]
 # The away setpoint stays the controller's to undo for this long after a departure.
 HOLD_SECONDS = 14 * 86400
-PREHEAT_END = "回家预热结束"  # Names the session that puts TARGET back after a raised return preheat.
+PREHEAT_END = "回家预热结束"  # Names the session that puts the normal setpoint back after a raised return preheat.
 ALERT_WORDS = ("未执行", "未获确认", "未确认", "未启动", "回读不足")
 
 
@@ -59,11 +60,12 @@ async def async_setup_platform(hass, config, async_add_entities, discovery_info=
         raise ValueError("Use different bedroom and living room sensors")
     if DOMAIN in hass.data or hass.config_entries.async_entries(DOMAIN):
         raise ValueError("Bedroom Heat already configured. Use either YAML or one config entry.")
+    prefs = Preferences.parse(config.get("preferences", {}))
     hass.data[DOMAIN] = "yaml"
     async_add_entities([HeatingStatus(
         thermostat=config["thermostat"], bedroom_sensor=config["bedroom_sensor"],
         living_sensor=config.get("living_sensor"), weather=config.get("weather"),
-        erv_switch=config.get("erv_switch"),
+        erv_switch=config.get("erv_switch"), prefs=prefs,
     )])
 
 
@@ -77,6 +79,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
         living_sensor=config.get("living_sensor"), weather=config.get("weather"),
         erv_switch=config.get("erv_switch"), controls=controls, entry_id=entry.entry_id,
         preheat_cap=config["preheat_cap"],
+        prefs=Preferences.parse(entry.options.get("preferences", {}), preheat_cap=config["preheat_cap"]),
     )
     runtime.status = status
     async_add_entities([status])
@@ -95,13 +98,15 @@ class HeatingStatus(SensorEntity):
     _attr_should_poll = False
 
     def __init__(self, *, thermostat=CLIMATE, bedroom_sensor=ROOM, living_sensor=None,
-                 weather=WEATHER, erv_switch=ERV, controls=LEGACY, entry_id=None, preheat_cap=25.5):
+                 weather=WEATHER, erv_switch=ERV, controls=LEGACY, entry_id=None, preheat_cap=25.5,
+                 prefs=DEFAULTS):
         super().__init__()
         self.installed = False
         self._entry_id = entry_id
         self._mode, self._ai, self._eta = controls["control"], controls["ai"], controls["return"]
         self._departure, self._arrival = controls["departure"], controls["arrival"]
         self._preheat_cap = preheat_cap
+        self._prefs = prefs
         if entry_id:
             self._attr_device_info = {"identifiers": {(DOMAIN, entry_id)}, "name": "Bedroom Heat"}
         self._thermostat = thermostat
@@ -127,18 +132,20 @@ class HeatingStatus(SensorEntity):
         self._night_erv_stop = None
         self._night_erv_aired = None
         self._night_hot = False
-        self._living_heat = night.LivingHeat()
+        self._living_heat = night.LivingHeat(prefs)
         self._preheat_raised = None
 
     def can_reconfigure(self):
         return (self._ready and not self._lock.locked() and not self._control_events
-                and not self._deferred_departure and not self._trip and not self._away_hold
+                and not self._deferred_departure and not self._trip and not self._away_hold and not self._setback
                 and not self._night_session and not self._night_erv and not self._cold.run
                 and not self._cold.cancelled_restore and not self._preheat_raised
                 and self.hass.states.is_state(self._mode, "暂停")
                 and self.hass.states.is_state(self._ai, "仅本地"))
 
     def _check_bindings(self, data):
+        if pending(data) and Preferences.parse(data.get("preferences", {})) != self._prefs:
+            raise ValueError("Finish pending operations with the previous Bedroom Heat preferences first.")
         # Never replay pending commands or restore a setpoint on a newly mapped device.
         if (self._entry_id and check_store(data, self._bindings, self._entry_id)
                 or not self._entry_id and data.get("controller_id") and pending(data)
@@ -150,7 +157,7 @@ class HeatingStatus(SensorEntity):
         self._store = Store(self.hass, 1, "bedroom_heat.trip")
         data = await self._store.async_load() or {}
         self._check_bindings(data)
-        self._trip = (Trip(**(data["trip"] | data.get("trip_learning", {})), target=data.get("trip_target", TARGET))
+        self._trip = (Trip(**(data["trip"] | data.get("trip_learning", {})), target=data.get("trip_target", self._prefs.home))
                       if data.get("trip") else None)
         self._setback = data.get("departure_setback") if self._trip else None
         # A trip stored by an earlier release still marks the away setpoint as the controller's.
@@ -164,7 +171,7 @@ class HeatingStatus(SensorEntity):
         self._night_load(data)
         self._night_store = Store(self.hass, 1, "bedroom_heat.night")
         self._night = night.NightLog(await self._night_store.async_load())
-        self._cold = ColdControl(data, self._now(), records=self._records)
+        self._cold = ColdControl(data, self._now(), records=self._records, away=self._prefs.away)
         self._cold.set_presence(self._presence.state, self._now())
         legacy_block = data.get("cold_blocked") and not data.get("cold_block")
         self._forecast = {}
@@ -227,8 +234,8 @@ class HeatingStatus(SensorEntity):
 
     def _night_rekey(self):
         """1.8.0 named a night by its 20:00 start. Tonight's records carry on under the 17:00 start."""
-        if self._night_session or self._night_erv:
-            start = night.window_start(self._night_clock()).timestamp()
+        if self._prefs.start == DEFAULTS.start and (self._night_session or self._night_erv):
+            start = night.window_start(self._night_clock(), self._prefs).timestamp()
             for stored in (self._night_session, self._night_erv):
                 if stored and stored["key"] == start + 3 * 3600:
                     stored["key"] = start
@@ -252,6 +259,7 @@ class HeatingStatus(SensorEntity):
         target = trip.pop("target") if trip else None
         await self._store.async_save({
             "bindings": self._bindings,
+            **({"preferences": self._prefs.as_dict()} if self._prefs != DEFAULTS else {}),
             **({"controller_id": self._entry_id} if self._entry_id else {}),
             "trip": trip, "trip_learning": learning, "departure_setback": self._setback,
             "last_departure_press": self._last_departure_press, "away_hold": self._away_hold,
@@ -276,9 +284,9 @@ class HeatingStatus(SensorEntity):
         attrs = {"版本": VERSION, "状态更新时间": self._local(self._shown_at),
                  "已学习行程数": self._samples, "分档提前量修正_分钟": dict(self._bands),
                  **self._night.attributes(now, self._local, self._night_mode()),
-                 **({"夜间调控恢复时间": self._local(stop["at"] + night.HANDS_OFF)}
+                 **({"夜间调控恢复时间": self._local(self._hold_until(stop))}
                     if night.ACTUATE and (stop := self._night_stopped()) and stop["owner"] and night.in_window(
-                        self._night_clock() + timedelta(seconds=stop["at"] + night.HANDS_OFF - now)) else {}),
+                        self._night_clock() + timedelta(seconds=self._hold_until(stop) - now), self._prefs) else {}),
                  **self._forecast, **self._records.attributes(now, room, stamp)}
         low, warm = self._cold.thresholds
         attrs.update({"居住状态": LABELS[self._presence.state], "卧室低温启动线_°C": low,
@@ -371,6 +379,8 @@ class HeatingStatus(SensorEntity):
         conditions = {"original_target": unit.attributes.get("target_temp_low"),
                       "wall": unit.attributes.get("current_temperature"),
                       "fan": unit.attributes.get("fan_mode"), **schedule.pop("conditions", {})}
+        if source == "scheduled":
+            conditions.update(home_c=self._prefs.home, away_c=self._prefs.away, room_goal_c=self._prefs.home - 0.5)
         self._records.start(source, now, target, room, stamp, conditions, **schedule)
 
     def _mark_mixed(self):
@@ -419,7 +429,7 @@ class HeatingStatus(SensorEntity):
         if any(key in self._away_hold and unit.attributes.get(name) not in (None, self._away_hold[key])
                for key, name in (("high", "target_temp_high"), ("fan", "fan_mode"))):
             return False
-        return bool(self._cold.run) or setpoint(unit.attributes.get("target_temp_low")) in (None, AWAY)
+        return bool(self._cold.run) or setpoint(unit.attributes.get("target_temp_low")) in (None, self._prefs.away)
 
     @staticmethod
     def _new_hold(pressed, unit):
@@ -429,10 +439,10 @@ class HeatingStatus(SensorEntity):
         return hold
 
     def _hold_returned(self, unit):
-        """The arrival write of 24°C has been read back."""
+        """The normal return setpoint has been read back."""
         return bool(self._away_hold.get("sent_at") and unit and unit.state == "heat"
                     and not unit.context.user_id
-                    and setpoint(unit.attributes.get("target_temp_low")) == TARGET)
+                    and setpoint(unit.attributes.get("target_temp_low")) == self._prefs.home)
 
     async def _hold_step(self, unit, now):
         """Without a trip, an arrival still undoes an away setback that only the controller set."""
@@ -440,7 +450,7 @@ class HeatingStatus(SensorEntity):
         if hold.get("return_at") is not None and self._hold_returned(unit):
             self._away_hold = None
             await self._save()
-            self._show("实际到家 · 恒温器已恢复 24°C")
+            self._show(f"实际到家 · 恒温器已恢复 {self._prefs.home:g}°C")
             return
         if now - hold["at"] > HOLD_SECONDS or not self._hold_valid(unit):
             self._away_hold = None
@@ -453,7 +463,7 @@ class HeatingStatus(SensorEntity):
             self._show("实际到家 · 等待新的恒温器回读")
             return
         high = unit.attributes["target_temp_high"]
-        if high < TARGET:
+        if high < self._prefs.home:
             self._away_hold = None
             await self._save()
             self._show("恒温器温度范围异常 · 保留原设定")
@@ -463,7 +473,7 @@ class HeatingStatus(SensorEntity):
         if hold.get("attempts", 0) >= 2:
             self._away_hold = None
             await self._save()
-            self._show("到家恢复 24°C 未获确认 · 本次停止")
+            self._show(f"到家恢复 {self._prefs.home:g}°C 未获确认 · 本次停止")
             return
         revision = self._setpoint_revision()
         previous = hold.get("attempts", 0), hold.get("sent_at")
@@ -473,12 +483,12 @@ class HeatingStatus(SensorEntity):
         unit = self._automatic_heat()
         if (revision is None or revision != self._setpoint_revision() or self._away_hold is not hold
                 or not unit or not complete_range(unit.attributes)
-                or unit.attributes["target_temp_low"] != AWAY or unit.attributes["target_temp_high"] != high):
+                or unit.attributes["target_temp_low"] != self._prefs.away or unit.attributes["target_temp_high"] != high):
             hold["attempts"], hold["sent_at"] = previous
             await self._save()
             return
-        self._show("实际到家 · 已请求 24°C")
-        await self._write_range(TARGET, high)
+        self._show(f"实际到家 · 已请求 {self._prefs.home:g}°C")
+        await self._write_range(self._prefs.home, high)
 
     @staticmethod
     def _degrees(s):
@@ -509,10 +519,10 @@ class HeatingStatus(SensorEntity):
         now, local = self._now(), self._night_clock()
         value = self._degrees(after) if after and not after.attributes.get("restored") else None
         stamp = event.data.get("last_reported") or (after.last_updated if after else None)
-        eligible = (night.in_window(local) and self.hass.states.is_state(self._mode, "自动")
+        eligible = (night.in_window(local, self._prefs) and self.hass.states.is_state(self._mode, "自动")
                     and self._presence.state != "away")
         self._living_heat.observe(value if eligible else None, stamp.timestamp() if stamp else None,
-                                  now, night.living_first(local))
+                                  now, night.living_first(local, self._prefs))
         if after and self._records.active:
             at = event.data.get("last_reported") or after.last_updated
             self._records.report(self._degrees(after), at.timestamp(), self._now(), living=True)
@@ -529,7 +539,7 @@ class HeatingStatus(SensorEntity):
 
     def _balance_target(self, unit, now, local, *, retry=False):
         """A local stop needs fresh, independent measurements from both rooms and the wall."""
-        if (not unit or not self._living or not night.in_window(local) or unit.attributes.get("restored")
+        if (not unit or not self._living or not night.in_window(local, self._prefs) or unit.attributes.get("restored")
                 or not 0 <= now - unit.last_reported.timestamp() <= night.FRESH):
             return None
         for key in (self._bedroom_sensor, self._living):
@@ -540,7 +550,7 @@ class HeatingStatus(SensorEntity):
         if stamp is None or not 0 <= now - stamp <= night.FRESH:
             return None
         return self._living_heat.target(
-            now, evening=night.living_first(local), room=room, living=self._fresh_living(now),
+            now, evening=night.living_first(local, self._prefs), room=room, living=self._fresh_living(now),
             wall=unit.attributes.get("current_temperature"), low=unit.attributes.get("target_temp_low"),
             high=unit.attributes.get("target_temp_high"), retry=retry)
 
@@ -657,8 +667,8 @@ class HeatingStatus(SensorEntity):
                     self._cold.run.restore_to = self._trip.target
             elif self._away_hold and self._hold_valid(self.hass.states.get(self._thermostat)):
                 if self._cold.run:
-                    if self._cold.run.restore_to == AWAY:
-                        self._cold.run.restore_to = TARGET
+                    if self._cold.run.restore_to == self._prefs.away:
+                        self._cold.run.restore_to = self._prefs.home
                     self._away_hold = None
                 else:
                     self._away_hold["return_at"] = pressed
@@ -670,7 +680,7 @@ class HeatingStatus(SensorEntity):
             self._away_hold = None
             if in_flight:
                 await self._save()
-                self._announce("离家通知未执行 · 到家恢复 24°C 尚未回读")
+                self._announce(f"离家通知未执行 · 到家恢复 {self._prefs.home:g}°C 尚未回读")
                 return
         unit = self._automatic_heat()
         prior = self._trip
@@ -681,7 +691,7 @@ class HeatingStatus(SensorEntity):
                 await self._save()
                 return
             self._records.finish("scheduled", now, "再次离家 · 上次行程结束", eta=prior.due or None)
-            self._trip = Trip(left=pressed)
+            self._trip = Trip(left=pressed, target=self._prefs.home)
             self._away_hold = self._new_hold(pressed, unit)
             if self._setback:
                 # The prior write already requested the new departure's destination.
@@ -695,7 +705,7 @@ class HeatingStatus(SensorEntity):
                                     if event.data["entity_id"] == self._thermostat), unit)
                 if (not unit or self._automatic_at_event is False or not before_echo
                         or before_echo.state != "heat" or not complete_range(before_echo.attributes)
-                        or before_echo.attributes["target_temp_low"] not in (AWAY, prior.target)):
+                        or before_echo.attributes["target_temp_low"] not in (self._prefs.away, prior.target)):
                     await self._end("再次离家 · 温控回读不足")
                     return
                 self._setback = {"original": prior.target, "high": before_echo.attributes["target_temp_high"],
@@ -732,17 +742,17 @@ class HeatingStatus(SensorEntity):
                 self._announce("离家通知未执行 · 温控回读超时")
         elif complete_range(unit.attributes):
             self._deferred_departure = None
-            if (unit is self._automatic_heat() and unit.attributes["target_temp_low"] != AWAY
+            if (unit is self._automatic_heat() and unit.attributes["target_temp_low"] != self._prefs.away
                     and not self._pending_departure_controls()):
                 await self._begin_departure(pressed, unit)
 
     async def _begin_departure(self, pressed, unit):
         low, high = unit.attributes["target_temp_low"], unit.attributes["target_temp_high"]
-        if high < AWAY:
+        if high < self._prefs.away:
             await self._save()
-            self._show(f"离家通知未执行 · 温控上限低于 {AWAY:g}°C")
+            self._show(f"离家通知未执行 · 温控上限低于 {self._prefs.away:g}°C")
             return
-        self._trip = Trip(left=pressed)
+        self._trip = Trip(left=pressed, target=self._prefs.home)
         self._away_hold = self._new_hold(pressed, unit)
         self._preheat_raised = None
         origin = {"original": low, "fan": unit.attributes.get("fan_mode")}
@@ -756,9 +766,9 @@ class HeatingStatus(SensorEntity):
             self._away_hold["fan"] = session["fan"]
         if boost := self._cold.run:
             # A departure during temporary heating changes its destination after recovery.
-            boost.restore_to = AWAY
+            boost.restore_to = self._prefs.away
             self._mark_mixed()
-        elif low != AWAY:
+        elif low != self._prefs.away:
             self._setback = {**origin, "high": high, "sent_at": self._now()}
         await self._save()
         if self._setback:
@@ -769,7 +779,7 @@ class HeatingStatus(SensorEntity):
             # deadline at dispatch, including when the Store write was slow.
             before_save = self._setback["sent_at"]
             self._setback["sent_at"] = self._now()
-            await self._write_range(AWAY, high)
+            await self._write_range(self._prefs.away, high)
             if self._setback["sent_at"] != before_save:
                 await self._save()
 
@@ -787,13 +797,13 @@ class HeatingStatus(SensorEntity):
             # A departure that ended night control may still read that night's setpoint or fan.
             left = pending.get("night", {"low": [], "fan": []})
             fans = (pending["fan"], *left["fan"])
-            if (unit.state != "heat" or low not in (None, AWAY, pending["original"], *left["low"])
+            if (unit.state != "heat" or low not in (None, self._prefs.away, pending["original"], *left["low"])
                     or high not in (None, pending["high"]) or fan not in (None, *fans)
                     or (unit.context.user_id and elapsed > 0)):
                 self._night_foreign(now)
                 await self._end("离家保温已让出控制")
                 return
-            destination = pending["original"] if waiting_return else AWAY
+            destination = pending["original"] if waiting_return else self._prefs.away
             if (complete_range(attrs) and low == destination and high == pending["high"] and fan in fans
                     and not unit.context.user_id and 0 <= elapsed <= 120):
                 if not waiting_return:
@@ -901,9 +911,9 @@ class HeatingStatus(SensorEntity):
         manual = after.context.user_id and any(after.attributes.get(key) is not None for key in changed)
         trip = self._trip
         if trip:
-            if (after.state != "heat" or low not in (None, AWAY, trip.target)
+            if (after.state != "heat" or low not in (None, self._prefs.away, trip.target)
                     or (low == trip.target and not trip.requested)
-                    or (trip.requested and (manual or (trip.acknowledged and low == AWAY)))):
+                    or (trip.requested and (manual or (trip.acknowledged and low == self._prefs.away)))):
                 self._night_foreign(now)
                 await self._end("已手动或提前回家" if low == trip.target and not trip.requested else "已让出控制")
             elif (trip.requested and before.state == after.state == "heat"
@@ -926,15 +936,14 @@ class HeatingStatus(SensorEntity):
     def _due(self, left):
         return self._arrival_for(left, self.hass.states.get(self._eta))
 
-    @staticmethod
-    def _arrival_for(left, state):
+    def _arrival_for(self, left, state):
         stamp = state.attributes.get("timestamp") if state else None
         override = dt_util.as_local(dt_util.utc_from_timestamp(stamp)) if isinstance(stamp, (int, float)) else None
-        return arrival(dt_util.as_local(dt_util.utc_from_timestamp(left)), override)
+        return arrival(dt_util.as_local(dt_util.utc_from_timestamp(left)), override, self._prefs)
 
     def _weather_change(self, room, trend, now, due):
         """Adjust the lead only when recent indoor measurements support the weather."""
-        if room is None or room >= TARGET or trend is None or not self._history:
+        if room is None or room >= self._prefs.home or trend is None or not self._history:
             return 0
         if now - self._history[-1][0] > 10 * 60:
             return 0
@@ -948,7 +957,7 @@ class HeatingStatus(SensorEntity):
             return 5
 
         clouds = weather.attributes.get("cloud_coverage")
-        if (room < 23 or weather.state not in ("sunny", "partlycloudy")
+        if (room < self._prefs.comfort or weather.state not in ("sunny", "partlycloudy")
                 or not isinstance(clouds, (int, float)) or not 0 <= clouds <= 50):
             return 0
         # Exclude pre-departure heating, stale battery reports and a room that has
@@ -997,7 +1006,7 @@ class HeatingStatus(SensorEntity):
     async def _ask(self, trip, controls, entities, inputs):
         room, trend, weather_change, lead = inputs
         prompt = (
-            f"Goal 24 C. Bedroom {room} C. Recent temperature change (C over 10-30 minutes, "
+            f"Goal {self._prefs.home:g} C. Bedroom {room} C. Recent temperature change (C over 10-30 minutes, "
             f"None if unknown): {trend}. Local preheat lead: {lead} min. Weather adjustment "
             f"already included: {weather_change} min (negative means confirmed solar warming; "
             "positive means cold and falling). Local preheat is due within five minutes. "
@@ -1037,7 +1046,7 @@ class HeatingStatus(SensorEntity):
         """Decide once per half hour. The model is asked on its own task, outside the control lock."""
         now, local = self._now(), self._night_clock()
         if (not self._ready or (self._night_task and not self._night_task.done())
-                or not night.in_window(local)):
+                or not night.in_window(local, self._prefs)):
             return
         due = self._night.due(now) or self._night_handover(now, local)
         if not due and not self._night_over(now, local):
@@ -1046,13 +1055,11 @@ class HeatingStatus(SensorEntity):
             self._night_cycle(now, local, ask=due), "bedroom night control")
 
     def _night_handover(self, now, local):
-        """True at 22:00 when the latest decision was taken while the living room came first.
-
-        A late decision in the evening must not hold the bedroom back until the next half-hour slot.
-        """
+        """Reassess a priority change without waiting for the next half-hour slot."""
         last = self._night.decisions[-1] if self._night.decisions else None
-        return bool(last and last.get("inputs") and last["inputs"].get("priority") == "living_room"
-                    and not night.living_first(local) and now - last["at"] >= night.RETRY_SECONDS)
+        previous = (last.get("inputs") or {}).get("priority") if last else None
+        return bool(previous in ("living_room", "bedroom") and now - last["at"] >= night.RETRY_SECONDS
+                    and (previous == "living_room") != night.living_first(local, self._prefs))
 
     def _night_over(self, now, local):
         """True for an overheated bedroom or sustained living-room heat with a comfortable bedroom.
@@ -1064,10 +1071,10 @@ class HeatingStatus(SensorEntity):
         """
         room, room_at = self._room_report()
         fresh = room is not None and room_at is not None and 0 <= now - room_at <= night.FRESH
-        hot = fresh and room >= night.ROOM_HIGH
-        if not fresh or room < night.ROOM_HIGH - night.BAND:
+        hot = fresh and room >= self._prefs.sleep_high
+        if not fresh or room < self._prefs.sleep_high - night.BAND:
             self._night_hot = False  # Armed again only once the bedroom has clearly cooled.
-        if not night.ACTUATE or not fresh or room < night.ROOM_GOAL:
+        if not night.ACTUATE or not fresh or room < self._prefs.sleep_low:
             return False
         unit = self.hass.states.get(self._thermostat)
         if (self._presence.state == "away" or not unit or unit.state != "heat"
@@ -1119,16 +1126,16 @@ class HeatingStatus(SensorEntity):
             return
         room, room_at = self._room_report()
         living, living_at = self._temperature(self._living) if self._living else (None, None)
-        if not ask and not balance and (room is None or room < night.ROOM_HIGH):
+        if not ask and not balance and (room is None or room < self._prefs.sleep_high):
             return  # A local stop became unnecessary before the scheduled task started.
         outside, outside_low = ((None, None) if balance else
-                                await self._night_weather(now, now + night.minutes_to_wake(local) * 60))
+                                await self._night_weather(now, now + night.minutes_to_wake(local, self._prefs) * 60))
         low, high = unit.attributes["target_temp_low"], unit.attributes["target_temp_high"]
         inputs = night.snapshot(
             now, local, room=room, room_at=room_at, wall=unit.attributes.get("current_temperature"),
             low=low, high=high, fan=unit.attributes.get("fan_mode"), living=living, living_at=living_at,
             outside=outside, presence=self._presence.state, outside_low=outside_low,
-            erv=self._night_erv_state())
+            erv=self._night_erv_state(), prefs=self._prefs)
         if inputs is None:
             return
         fans = night.allowed_fans(unit.attributes.get("fan_modes"))
@@ -1136,7 +1143,7 @@ class HeatingStatus(SensorEntity):
         # An early stop takes no fresh-air decision: the unit stays as the last decision left it.
         erv = (ask and self._night_erv_free(local)
                and (inputs.get("erv") == "on" or bool(self._night_erv and "erv" in inputs)))
-        instructions = night.prompt(inputs, self._night.history(now), erv) if entities else None
+        instructions = night.prompt(inputs, self._night.history(now), erv, self._prefs) if entities else None
         proposal = entity = None
         error = "无可用回答" if entities else None
         for entity in entities:
@@ -1160,13 +1167,13 @@ class HeatingStatus(SensorEntity):
                 # The early stop asks for the setpoint only.
                 proposal, source = {"setpoint": float(low), "fan": inputs["fan"], "reason": "本地规则"}, "local"
             elif proposal is None:
-                proposal, source = night.fallback(inputs, self._night.drop(now, inputs["bedroom_c"]), fans), "local"
+                proposal, source = night.fallback(inputs, self._night.drop(now, inputs["bedroom_c"]), fans, self._prefs), "local"
             raw = proposal
             proposal, applied, why = await self._night_apply(local, inputs, proposal, fans, balance=balance)
             # The stop of this warm spell counts only once it was written or already in place.
             # A reading inside the hysteresis band leaves the mark as it is: _night_over clears it.
             settled = applied or why == "无需改动"
-            if inputs["bedroom_c"] >= night.ROOM_HIGH:
+            if inputs["bedroom_c"] >= self._prefs.sleep_high:
                 self._night_hot = settled
             proposal = {key: value for key, value in proposal.items() if key != "erv"}
             if erv:
@@ -1202,8 +1209,10 @@ class HeatingStatus(SensorEntity):
     def _night_erv_allowed(self, local):
         """True while night control may hold the fresh-air unit off: same night, not paused, not away,
         and neither thermostat control nor fresh-air control was stopped tonight."""
-        key = night.window_start(local).timestamp()
-        return (night.ACTUATE and night.in_window(local) and self.hass.states.is_state(self._mode, "自动")
+        key = night.window_start(local, self._prefs).timestamp()
+        return (night.ACTUATE and night.in_window(local, self._prefs)
+                and (local.hour >= night.ERV_START_HOUR or local.hour < night.ERV_END_HOUR)
+                and self.hass.states.is_state(self._mode, "自动")
                 and self._presence.state != "away" and not self._night_holds(self._night_erv_stop, local)
                 and not self._night_stopped(local)
                 and not (self._night_erv and self._night_erv["key"] != key))
@@ -1211,14 +1220,13 @@ class HeatingStatus(SensorEntity):
     def _night_erv_free(self, local):
         """True when a new fresh-air decision may be taken now."""
         record = self._night_erv
-        late = local.hour >= night.ERV_START_HOUR or local.hour < night.WAKE_HOUR
-        return late and self._night_erv_allowed(local) and not (record and (record["ending"] or not record["seen"]))
+        return self._night_erv_allowed(local) and not (record and (record["ending"] or not record["seen"]))
 
     async def _night_erv_apply(self, local, inputs, asked):
         """Choose the fresh-air state within the local limits. Returns (state in force, switched)."""
         async with self._lock:
             now, state, record = self._now(), self._night_erv_state(), self._night_erv
-            if state != inputs["erv"] or not self._night_erv_free(local):
+            if state != inputs["erv"] or not self._night_erv_free(local) or not self._same_phase(local):
                 return inputs["erv"], False
             if record and state != record["want"]:
                 await self._night_erv_drive(now)  # Changed by someone else since the last tick.
@@ -1237,7 +1245,7 @@ class HeatingStatus(SensorEntity):
                               on_since=None, stable=False, flips=0)
             else:
                 # The first switch-off of a night records what to put back.
-                self._night_erv = {"key": night.window_start(local).timestamp(), "original": state, "want": wanted,
+                self._night_erv = {"key": night.window_start(local, self._prefs).timestamp(), "original": state, "want": wanted,
                                    "since": now, "sent": 0, "attempts": 0, "seen": False, "ending": False}
             await self._save()
             await self._night_erv_drive(now)
@@ -1268,7 +1276,8 @@ class HeatingStatus(SensorEntity):
             record["ending"] = record["ending"] or ending
             if foreign or failed:
                 held = (stop := self._night_erv_stop) and not stop["owner"] and self._night_holds(stop)
-                self._night_erv_stop = stop if held else {"at": now, "owner": foreign}
+                if not held:
+                    self._night_erv_stop = self._manual_stop(now) if foreign else {"at": now, "owner": False}
             if off:
                 record.update(want="on", since=now, sent=0, attempts=0, seen=False, delivered=False, on_since=None,
                               stable=False, flips=0)
@@ -1308,7 +1317,7 @@ class HeatingStatus(SensorEntity):
             # It stayed on for ten minutes, or was switched off again twice: someone wants it off.
             self._night_erv = None
             if not ((stop := self._night_erv_stop) and not stop["owner"] and self._night_holds(stop)):
-                self._night_erv_stop = {"at": now, "owner": True}
+                self._night_erv_stop = self._manual_stop(now)
             await self._save()
             return
         if record.get("on_since"):
@@ -1333,7 +1342,8 @@ class HeatingStatus(SensorEntity):
         record["attempts"], record["sent"] = record["attempts"] + 1, now
         await self._save()
         if (self._night_erv is not record or self._night_erv_state() != state
-                or (record["want"] == "off" and not self._night_erv_cold(self._now()))):
+                or (record["want"] == "off" and (not self._night_erv_cold(self._now())
+                                                or not self._night_erv_allowed(self._night_clock())))):
             return  # Saving yielded to a change.
         try:
             await self.hass.services.async_call("switch", "turn_" + record["want"], {"entity_id": self._erv_switch}, blocking=True)
@@ -1344,17 +1354,28 @@ class HeatingStatus(SensorEntity):
             record["delivered"] = True
             await self._save()
 
+    def _manual_stop(self, now):
+        stop = {"at": now, "owner": True}
+        if self._prefs.manual_minutes != DEFAULTS.manual_minutes:
+            stop["until"] = now + self._prefs.manual_minutes * 60
+        return stop
+
+    @staticmethod
+    def _hold_until(stop):
+        # Older records and unchanged installs always granted 30 minutes.
+        return stop.get("until", stop["at"] + DEFAULTS.manual_minutes * 60)
+
     def _night_holds(self, stop, local=None):
         """The stop if it still holds, else None.
 
-        A manual change holds for half an hour after the latest one, then night control takes over
-        again from the values it finds. An unconfirmed command holds until the next 17:00.
+        A manual change starts a timed hold. Night control then takes over
+        again from the values it finds. An unconfirmed command holds until the next window.
         """
         if not stop:
             return None
         if stop["owner"]:
-            return stop if self._now() - stop["at"] < night.HANDS_OFF else None
-        return stop if stop["at"] >= night.window_start(local or self._night_clock()).timestamp() else None
+            return stop if self._now() < self._hold_until(stop) else None
+        return stop if stop["at"] >= night.window_start(local or self._night_clock(), self._prefs).timestamp() else None
 
     def _night_stopped(self, local=None):
         return self._night_holds(self._night_stop, local)
@@ -1365,7 +1386,7 @@ class HeatingStatus(SensorEntity):
         return "已让出" if (stop := self._night_stopped()) and stop["owner"] else "自动调控"
 
     def _night_owner(self, now):
-        """Someone else changed the thermostat: hands off for half an hour, and restore nothing."""
+        """Yield to a manual change for the configured duration and restore nothing."""
         self._night_session = None
         self._night_foreign(now)
 
@@ -1430,20 +1451,20 @@ class HeatingStatus(SensorEntity):
         stop = self._night_stop
         if stop and not stop["owner"] and self._night_holds(stop):
             return False
-        self._night_stop = {"at": now, "owner": True}
+        self._night_stop = self._manual_stop(now)
         return True
 
     def _raised(self, low, now):
-        """True while the thermostat still shows a return preheat above TARGET from the last day."""
+        """True while the thermostat still shows the raised preheat from the last day."""
         mark = self._preheat_raised
         return bool(mark and mark["low"] == low and 0 <= now - mark["at"] <= 24 * 3600)
 
     async def _preheat_back(self, unit, now):
-        """Put TARGET back after a raised return preheat when night control cannot do it.
+        """Restore the home setpoint after a raised return preheat when night control cannot do it.
 
         Night control does it at its wake-up when somebody is home in its hours. Otherwise, in the
         daytime or with nobody home, the raised setpoint ends once the bedroom has reached
-        PREHEAT_ROOM, or two hours after it was requested. The write and its read-back run as the
+        the comfort threshold, or two hours after it was requested. The write and its read-back run as the
         end of a night session, so the echo is not taken for the owner's change.
         """
         mark = self._preheat_raised
@@ -1455,18 +1476,18 @@ class HeatingStatus(SensorEntity):
         if (not night.ACTUATE or self._night_session or self._setback or self._away_hold or self._cold.run
                 or self._deferred_departure or self._control_events
                 or ((stop := self._night_stopped(local)) and stop["owner"])
-                or (night.in_window(local) and self._presence.state != "away")
+                or (night.in_window(local, self._prefs) and self._presence.state != "away")
                 or not unit or unit.state != "heat" or unit.attributes.get("restored")
                 or not complete_range(unit.attributes) or unit.attributes["target_temp_low"] != mark["low"]):
             return
         room, stamp = self._room_report()
-        warm = room is not None and stamp is not None and 0 <= now - stamp <= night.FRESH and room >= PREHEAT_ROOM
+        warm = room is not None and stamp is not None and 0 <= now - stamp <= night.FRESH and room >= self._prefs.comfort
         if not warm and now - mark["at"] < 2 * 3600:
             return
         fan = unit.attributes.get("fan_mode")
         self._night_session = {
-            "key": night.window_start(local).timestamp(), "low": TARGET, "high": unit.attributes["target_temp_high"],
-            "fan": fan, "now": {"low": TARGET, "fan": fan},
+            "key": night.window_start(local, self._prefs).timestamp(), "low": self._prefs.home, "high": unit.attributes["target_temp_high"],
+            "fan": fan, "now": {"low": self._prefs.home, "fan": fan},
             "writes": {"low": {"from": [mark["low"]], "attempts": 0, "at": 0}}, "ending": PREHEAT_END}
         self._preheat_raised = None
         await self._save()
@@ -1492,11 +1513,18 @@ class HeatingStatus(SensorEntity):
         if self._cold.run:
             return "低温加热进行中"
         if session and (session["ending"] or session["writes"]
-                        or session["key"] != night.window_start(local).timestamp()):
+                        or session["key"] != night.window_start(local, self._prefs).timestamp()):
             return "上一条指令待确认"
         if self._control_events or not unit or not 0 <= now - unit.last_reported.timestamp() <= 2 * 3600:
             return "恒温器状态变化中"
         return None
+
+    def _same_phase(self, started):
+        """Discard late advice when the owner or time window has changed priority."""
+        current = self._night_clock()
+        return (night.in_window(current, self._prefs)
+                and night.window_start(started, self._prefs).timestamp() == night.window_start(current, self._prefs).timestamp()
+                and night.living_first(started, self._prefs) == night.living_first(current, self._prefs))
 
     async def _night_apply(self, local, inputs, proposal, fans, *, balance=False):
         """Write a proposal under the control lock. Returns (final proposal, applied, why not)."""
@@ -1506,6 +1534,8 @@ class HeatingStatus(SensorEntity):
                 await self._apply_control_event(*self._control_events.popleft())
             now = self._now()
             unit = self.hass.states.get(self._thermostat)
+            if not self._same_phase(local):
+                return proposal, False, "夜间时段或优先房间已变化"
             why = self._night_gate(now, local, unit)
             if why:
                 return proposal, False, why
@@ -1518,14 +1548,14 @@ class HeatingStatus(SensorEntity):
                 self._night_owner(now)
                 await self._save()
                 return proposal, False, "已让出"
-            # A raised return preheat is not the owner's choice: the night goes back to TARGET.
-            base = TARGET if not session and self._raised(low, now) else low
+            # After a raised preheat the normal home setpoint is the restoration target.
+            base = self._prefs.home if not session and self._raised(low, now) else low
             # A provider may reply after a new reading. Neither sample can relax the other's veto.
             living = max((v for v in (inputs.get("living_c"), self._fresh_living(now))
                           if v is not None), default=None)
             final = night.guard(proposal, low=low, high=high, fan=fan, wall=inputs["wall_c"], fans=fans,
                                 living=living, room=inputs["bedroom_c"],
-                                evening=night.living_first(local))
+                                evening=night.living_first(local, self._prefs), prefs=self._prefs)
             target = self._balance_target(unit, now, self._night_clock())
             if balance and target is None:
                 return proposal, False, "收热条件已变化"
@@ -1536,21 +1566,24 @@ class HeatingStatus(SensorEntity):
             if not changes and base == low:
                 return final, False, "无需改动"
             if not session:
-                # The first change of a night records what to put back at 08:00.
+                # The first change of a night records what to restore at wake-up.
                 session = self._night_session = {
-                    "key": night.window_start(local).timestamp(), "low": base, "high": high, "fan": fan,
+                    "key": night.window_start(local, self._prefs).timestamp(), "low": base, "high": high, "fan": fan,
                     "now": {"low": low, "fan": fan}, "writes": {}, "ending": None}
                 self._preheat_raised = None
             if not changes:
                 await self._save()
                 return final, False, "无需改动"
             for field, value in changes.items():
-                session["writes"][field] = {"from": [session["now"][field]], "attempts": 0, "at": 0}
+                session["writes"][field] = {"from": [session["now"][field]], "attempts": 0, "at": 0,
+                                            "living_first": night.living_first(local, self._prefs)}
                 session["now"][field] = value
             if target is not None:
                 session["writes"]["low"]["balance_since"] = self._living_heat.since
             await self._save()
             await self._night_drive(self.hass.states.get(self._thermostat), self._now())
+            if not self._same_phase(local) and all(session["now"][k] != v for k, v in changes.items()):
+                return final, False, "夜间时段或优先房间已变化"
             if "low" in changes and session["now"]["low"] == low and not session["ending"]:
                 reason = "收热条件已变化" if target is not None else "客厅已达阻升线，取消上调"
                 final = final | {"setpoint": low, "reason": reason}
@@ -1588,8 +1621,8 @@ class HeatingStatus(SensorEntity):
             local = self._night_clock()
             reason = ("已暂停" if not self.hass.states.is_state(self._mode, "自动") else
                       "全家离家" if self._presence.state == "away" else
-                      "夜间时段结束" if (not night.in_window(local)
-                                         or night.window_start(local).timestamp() != session["key"]) else None)
+                      "夜间时段结束" if (not night.in_window(local, self._prefs)
+                                         or night.window_start(local, self._prefs).timestamp() != session["key"]) else None)
             if reason:
                 self._night_end(reason)
                 await self._save()
@@ -1610,9 +1643,9 @@ class HeatingStatus(SensorEntity):
         departure = bool(self._trip or self._setback or self._away_hold)
         foreign = unit.state != "heat" or (not ending and high not in (None, session["high"]))
         if ending == PREHEAT_END and (foreign or high not in (None, session["high"]) or current["fan"] not in (
-                None, session["fan"]) or current["low"] not in (None, TARGET, *session["writes"].get(
+                None, session["fan"]) or current["low"] not in (None, self._prefs.home, *session["writes"].get(
                     "low", {}).get("from", ()))):
-            # The owner changed something before 24°C was read back: theirs, and half an hour of hands off.
+            # An owner change before readback wins and starts the manual hold.
             self._night_owner(now)
             await self._save()
             self._show(*self._display)
@@ -1680,13 +1713,27 @@ class HeatingStatus(SensorEntity):
                 write["attempts"], write["at"] = previous
                 await self._save()
                 return
+            # A save or retry may span a user-selected boundary. Keep restoration independent.
+            if not ending:
+                clock = self._night_clock()
+                if (not night.in_window(clock, self._prefs)
+                        or night.window_start(clock, self._prefs).timestamp() != session["key"]):
+                    write["attempts"], write["at"] = previous
+                    self._night_end("夜间时段结束")
+                    await self._save()
+                    return
+                if "living_first" in write and write["living_first"] != night.living_first(clock, self._prefs):
+                    session["now"][field] = current[field]
+                    del session["writes"][field]
+                    await self._save()
+                    continue
             # A fresh high living-room reading also vetoes a pending raise or a retry.
             # Restoration is a separate operation and must still give the owner's settings back.
             if not ending and field == "low":
-                latest, clock = self._now(), self._night_clock()
+                latest = self._now()
                 living = self._fresh_living(latest)
                 veto_raise = (session["now"]["low"] > current["low"] and living is not None
-                              and living >= night.living_limit(night.living_first(clock)))
+                              and living >= night.living_limit(night.living_first(clock, self._prefs), self._prefs))
                 veto_stop = ("balance_since" in write and (
                     write["balance_since"] != self._living_heat.since
                     or self._balance_target(fresh, latest, clock, retry=True) != session["now"]["low"]))
@@ -1735,7 +1782,7 @@ class HeatingStatus(SensorEntity):
         self._show(*self._display)
 
     def _lead(self, room, trend, now, due):
-        base = lead_minutes(room, trend, self._bands)
+        base = lead_minutes(room, trend, self._bands, self._prefs)
         adjustment = self._weather_change(room, trend, now, due)
         return base, max(15, min(90, base + adjustment)) if adjustment else base
 
@@ -1750,17 +1797,17 @@ class HeatingStatus(SensorEntity):
             return
         due = self._due(trip.left)
         if not trip.requested:
-            if due is None or now > due + 600 or boost.restore_to != AWAY or boost.high < TARGET:
+            if due is None or now > due + 600 or boost.restore_to != self._prefs.away or boost.high < self._prefs.home:
                 return
             _, lead = self._lead(room, trend, now, due)
             if due - now > lead * 60:
                 return
-            trip.requested, trip.due, trip.band = now, due, learning_band(room)
-            # After a boost the wall is warm, so the usual 24°C would start nothing either.
+            trip.requested, trip.due, trip.band = now, due, learning_band(room, self._prefs)
+            # A warm wall after a boost may require a raised preheat too.
             trip.target = min(self._preheat_cap, preheat_target(
                 room if stamp is not None and 0 <= now - stamp <= 600 else None,
-                unit.attributes.get("current_temperature"), boost.high))
-            self._preheat_raised = {"low": trip.target, "at": now} if trip.target > TARGET else None
+                unit.attributes.get("current_temperature"), boost.high, self._prefs))
+            self._preheat_raised = {"low": trip.target, "at": now} if trip.target > self._prefs.home else None
             self._begin_observation("scheduled", now, trip.target, room, stamp, unit,
                                     eta=due, band=trip.band, lead=lead,
                                     conditions={"mixed": True, "handoff": True})
@@ -1778,6 +1825,11 @@ class HeatingStatus(SensorEntity):
             await self._save()
 
     async def _write_range(self, low, high):
+        unit = self.hass.states.get(self._thermostat)
+        if (not unit or unit.state != "heat" or not complete_range(unit.attributes)
+                or unit.attributes["target_temp_high"] != high
+                or not supports_targets(unit.attributes, low, high) or low > high):
+            return
         try:
             await self.hass.services.async_call("climate", "set_temperature", {
                 "entity_id": self._thermostat, "target_temp_low": low, "target_temp_high": high,
@@ -1823,7 +1875,7 @@ class HeatingStatus(SensorEntity):
         if self._setback:
             await self._settle_setback(unit, now)
             if self._setback:
-                self._show(f"离家保温 · 等待恒温器确认 {AWAY:g}°C", self._due(self._trip.left))
+                self._show(f"离家保温 · 等待恒温器确认 {self._prefs.away:g}°C", self._due(self._trip.left))
                 return
             if self._control_events:
                 return
@@ -1861,11 +1913,11 @@ class HeatingStatus(SensorEntity):
             self._show("等待恒温器上线", self._due(trip.left))
             return
         low = setpoint(unit.attributes.get("target_temp_low"))
-        if unit.state != "heat" or low not in (None, AWAY, trip.target) or (trip.acknowledged and low == AWAY):
+        if unit.state != "heat" or low not in (None, self._prefs.away, trip.target) or (trip.acknowledged and low == self._prefs.away):
             await self._end("已让出控制")
             return
         if low == trip.target and not trip.requested:
-            await self._end("实际到家 · 恒温器维持 24°C" if actual is not None else "已手动或提前回家")
+            await self._end(f"实际到家 · 恒温器维持 {self._prefs.home:g}°C" if actual is not None else "已手动或提前回家")
             return
         if (trip.requested and not trip.acknowledged and unit.context.user_id and low is not None
                 and (low == trip.target or unit.last_updated.timestamp() > trip.requested)):
@@ -1889,10 +1941,10 @@ class HeatingStatus(SensorEntity):
             if not trip.acknowledged:
                 trip.acknowledged = True
                 await self._save()
-            if room is not None and room >= COMFORT and not trip.reached:
+            if room is not None and room >= self._prefs.comfort and not trip.reached:
                 trip.reached = now
                 await self._save()
-            elif room is not None and room < COMFORT and trip.reached:
+            elif room is not None and room < self._prefs.comfort and trip.reached:
                 trip.reached = 0
                 await self._save()
             if self._control_events:
@@ -1901,7 +1953,7 @@ class HeatingStatus(SensorEntity):
                 reading = self.hass.states.get(self._bedroom_sensor)
                 fresh = reading and now - reading.last_reported.timestamp() <= 15 * 60
                 if trip.learn and not trip.mixed and trip.band in self._bands and room is not None and fresh and now - trip.due < 10 * 60:
-                    self._bands = learn_band_corrections(trip, room, self._bands)
+                    self._bands = learn_band_corrections(trip, room, self._bands, self._prefs)
                     self._correction = self._bands[trip.band]
                     self._samples += 1
                 await self._end(f"本次预热结束 · 恒温器维持 {low:g}°C", at_eta=True)
@@ -1932,7 +1984,7 @@ class HeatingStatus(SensorEntity):
         weather_change = lead - base_lead
         inputs = (room, round(trend, 1) if trend is not None else None, weather_change, lead)
         remaining = (due - now) / 60
-        window = (room is not None and room < TARGET and not trip.requested
+        window = (room is not None and room < self._prefs.home and not trip.requested
                   and lead < remaining <= min(lead + 5, 90))
         if remaining > lead and not (window and early == inputs):
             self._show("离家保温 · 等待预热" if room is not None else "卧室读数缺失 · 固定提前一小时",
@@ -1950,7 +2002,7 @@ class HeatingStatus(SensorEntity):
                         self._ask(trip, controls, entities, inputs), "bedroom preheat advice")
             return
         high = unit.attributes["target_temp_high"]
-        if high < TARGET:
+        if high < self._prefs.home:
             self._show("恒温器温度范围异常 · 保留原设定", planned)
             return
         if trip.requested:
@@ -1964,17 +2016,17 @@ class HeatingStatus(SensorEntity):
         revision = self._setpoint_revision()
         previous = trip.requested, trip.due, trip.attempts, trip.learn, trip.band, trip.target, self._preheat_raised
         if not trip.requested:
-            trip.band = learning_band(room)
+            trip.band = learning_band(room, self._prefs)
             # Chosen once: a retry sends the same setpoint, whatever the wall reads by then.
             trip.target = min(self._preheat_cap, preheat_target(
                 room if stamp is not None and 0 <= now - stamp <= 600 else None,
-                unit.attributes.get("current_temperature"), high))
-            self._preheat_raised = {"low": trip.target, "at": now} if trip.target > TARGET else None
+                unit.attributes.get("current_temperature"), high, self._prefs))
+            self._preheat_raised = {"low": trip.target, "at": now} if trip.target > self._prefs.home else None
             self._begin_observation("scheduled", now, trip.target, room, stamp, unit,
                                     eta=planned, band=trip.band, lead=lead,
                                     conditions={"ai_start": early_controls is not None,
                                                 "mixed": trip.mixed})
-            trip.learn = (room is not None and room < COMFORT and due - now >= 15 * 60
+            trip.learn = (room is not None and room < self._prefs.comfort and due - now >= 15 * 60
                           and not trip.mixed and early_controls is None and actual is None)
         trip.attempts += 1
         trip.requested = now
@@ -1985,7 +2037,7 @@ class HeatingStatus(SensorEntity):
         if (revision is None or revision != self._setpoint_revision() or
                 (early_controls is not None and early_controls != self._control_snapshot())
                 or not unit or unit.state != "heat" or not complete_range(unit.attributes)
-                or unit.attributes.get("target_temp_low") != AWAY
+                or unit.attributes.get("target_temp_low") != self._prefs.away
                 or unit.attributes.get("target_temp_high") != high
                 or not self.hass.states.is_state(self._mode, "自动")
                 or (self._presence.arrival_since(trip.left) or self._due(trip.left)) != due):

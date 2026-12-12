@@ -31,3 +31,20 @@ sensor:
     living_sensor: sensor.example_living_temperature
     weather: weather.example_home
     # erv_switch: switch.example_ventilation
+
+    # Optional starting in 1.16.0b1. Omit preferences to keep the original defaults.
+    # A supplied returns map replaces the entire week. Quote times, and use {} for no scheduled days.
+    # preferences:
+    #   returns: {mon: "16:45", sat: "12:15"}
+    #   start: "20:15"
+    #   switch: "00:45"
+    #   wake: "08:10"
+    #   first_priority: living_room
+    #   second_priority: bedroom
+    #   away: 20.0
+    #   home: 23.0
+    #   sleep_low: 21.0
+    #   sleep_high: 22.5
+    #   living_limit: 24.5
+    #   bedroom_limit: 25.0
+    #   manual_minutes: 45
