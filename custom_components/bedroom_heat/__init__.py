@@ -1,5 +1,5 @@
 """Bedroom Heat. YAML remains a separate, mutually exclusive installation path."""
-from .settings import DOMAIN, LEGACY, PLATFORMS, Runtime, bindings, check_store, legacy_ready
+from .settings import DOMAIN, LEGACY, Runtime, bindings, check_store, legacy_ready, platform_groups
 
 
 async def async_setup_entry(hass, entry):
@@ -29,8 +29,10 @@ async def async_setup_entry(hass, entry):
     hass.data[DOMAIN] = entry.entry_id
     entry.runtime_data = runtime = Runtime()
     try:
+        for platforms in platform_groups(config):
+            await hass.config_entries.async_forward_entry_setups(entry, platforms)
+            runtime.loaded.append(platforms)
         if not legacy:
-            await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
             if (runtime.controls.keys() != LEGACY.keys() or any(
                     not entity.entity_id or not (state := hass.states.get(entity.entity_id))
                     or state.state == "unavailable" or state.attributes.get("restored")
@@ -53,6 +55,7 @@ async def async_setup_entry(hass, entry):
             hass.config_entries.async_update_entry(
                 entry, data={k: v for k, v in config.items() if k != "replace_bindings"})
         await hass.config_entries.async_forward_entry_setups(entry, ("sensor",))
+        runtime.loaded.append(("sensor",))
         if runtime.status is None or not runtime.status.installed:
             raise ConfigEntryError("Bedroom Heat status failed to load. Check its entity and stored mapping.")
     except BaseException:
@@ -66,12 +69,14 @@ async def async_setup_entry(hass, entry):
 async def async_unload_entry(hass, entry):
     """Stop the writer before removing any input that could change its decision."""
     manager = hass.config_entries
-    groups = [("sensor",)] if entry.data.get("reuse_helpers") else [("sensor",), PLATFORMS]
-    for platforms in groups:
+    # Reconfigure changes entry.data first, so unload what was loaded, newest (the sensor) first.
+    loaded = entry.runtime_data.loaded
+    while loaded:
         if hasattr(manager, "async_unload_platforms_or_raise"):
-            await manager.async_unload_platforms_or_raise(entry, platforms)
-        elif not await manager.async_unload_platforms(entry, platforms):
+            await manager.async_unload_platforms_or_raise(entry, loaded[-1])
+        elif not await manager.async_unload_platforms(entry, loaded[-1]):
             return False
+        loaded.pop()
     if hass.data.get(DOMAIN) == entry.entry_id:
         del hass.data[DOMAIN]
     if not hasattr(manager, "async_unload_platforms_or_raise"):

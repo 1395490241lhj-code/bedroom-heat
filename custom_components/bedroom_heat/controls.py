@@ -7,14 +7,14 @@ from .settings import DOMAIN
 class Control:
     _attr_should_poll = False
 
-    def __init__(self, entry, key, name, icon):
+    def __init__(self, entry, key, name, icon, group="controls"):
         self.entry = entry
         self.key = key
         self._attr_name = name
         self._attr_icon = "mdi:" + icon
         self._attr_unique_id = f"{DOMAIN}_{key}"
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Bedroom Heat")
-        entry.runtime_data.controls[key] = self
+        getattr(entry.runtime_data, group)[key] = self
 
     @property
     def suggested_object_id(self):

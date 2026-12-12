@@ -106,6 +106,69 @@ async def exercise(case):
             await entries.async_remove(result["result"].entry_id)
             await hass.async_block_till_done()
             assert hass.states.is_state(status._mode, "暂停") and not calls
+        elif case == "humidifier":
+            hass.states.async_set("humidifier.fixture", "on", HUMIDIFIER)
+            hass.states.async_set("weather.fixture", "cloudy", {"temperature": -10.0, "temperature_unit": "°C"})
+            choice = SETTINGS | {"weather": "weather.fixture", "humidifier": "humidifier.fixture"}
+            result = await submit(await start(), choice)
+            assert result["type"] == "create_entry", result.get("errors")
+            entry = result["result"]
+            status = await loaded(entry)
+            runtime = entry.runtime_data
+            assert set(runtime.controls) == {"control", "ai", "departure", "arrival", "return"}
+            assert set(runtime.humidifier) == {"humidifier_control", "window_type", "cap_correction"}
+            control, window, correction = (runtime.humidifier[key].entity_id
+                                           for key in ("humidifier_control", "window_type", "cap_correction"))
+            assert hass.states.is_state(control, "关闭") and hass.states.is_state(window, "老式双层")
+            assert float(hass.states.get(correction).state) == 0
+            await invoke(control, "select_option", option="自动")
+            await invoke(window, "select_option", option="Low-E")
+            await invoke(correction, "set_value", value=-5)
+            assert [entry.options[key] for key in ("humidifier_control", "window_type", "cap_correction")] == [
+                "自动", "Low-E", -5]
+            # Renaming a humidifier setting must not reload the heating controller.
+            entity_registry.async_get(hass).async_update_entity(control, new_entity_id="select.fixture_humidifier")
+            await hass.async_block_till_done()
+            assert entry.runtime_data.status is status
+            # Other settings can change while the same humidifier is offline.
+            assert hass.states.is_state(status._mode, "暂停")
+            hass.states.async_set("humidifier.fixture", "unavailable")
+            ctx = {"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+            done = await submit(await flow.async_init(DOMAIN, context=ctx), choice)
+            assert done["type"] == "abort" and done["reason"] == "reconfigure_successful", done
+            await loaded(entry)
+            # Removing the humidifier forgets only its operating mode.
+            done = await submit(await flow.async_init(DOMAIN, context=ctx), SETTINGS | {"weather": "weather.fixture"})
+            assert done["reason"] == "reconfigure_successful", done
+            await loaded(entry)
+            assert "humidifier_control" not in entry.options and entry.options["window_type"] == "Low-E"
+            assert entry.runtime_data.humidifier == {}
+            assert await entries.async_unload(entry.entry_id)
+            assert await entries.async_setup(entry.entry_id)
+            await loaded(entry)
+            hass.states.async_set("humidifier.fixture", "on", HUMIDIFIER)
+            done = await submit(await flow.async_init(DOMAIN, context=ctx), choice)
+            assert done["reason"] == "reconfigure_successful", done
+            await loaded(entry)
+            assert hass.states.is_state(entry.runtime_data.humidifier["humidifier_control"].entity_id, "关闭")
+            assert not calls
+        elif case == "migrate_humidifier":
+            assert (await store.async_load())["samples"] == 7
+            hass.states.async_set("humidifier.fixture", "on", HUMIDIFIER)
+            hass.states.async_set("weather.fixture", "cloudy", {"temperature": -10.0, "temperature_unit": "°C"})
+            result = await submit(await start(), SETTINGS | {
+                "reuse_helpers": True, "weather": "weather.fixture", "humidifier": "humidifier.fixture"})
+            assert result["type"] == "create_entry", result.get("errors")
+            status = await loaded(result["result"])
+            runtime = result["result"].runtime_data
+            assert status._mode == "input_select.bedroom_heat_control" and runtime.controls == {}
+            assert {state.entity_id for state in hass.states.async_all("select")} == {
+                runtime.humidifier[key].entity_id for key in ("humidifier_control", "window_type")}
+            assert len(hass.states.async_all("select")) == 2
+            assert hass.states.get(runtime.humidifier["cap_correction"].entity_id)
+            await entries.async_remove(result["result"].entry_id)
+            await hass.async_block_till_done()
+            assert hass.states.is_state(status._mode, "暂停") and not calls
         else:
             # A brand new entry must never pick up someone else's helpers or stale restore state.
             hass.states.async_set("input_select.bedroom_heat_control", "自动")
@@ -196,7 +259,8 @@ async def exercise(case):
 
 
 def run():
-    for cases in (("new", "restart"), ("yaml", "migrate", "rollback")):
+    for cases in (("new", "restart"), ("yaml", "migrate", "rollback"), ("humidifier",),
+                  ("yaml", "migrate_humidifier")):
         with TemporaryDirectory(prefix="bedroom-ui-") as directory:
             dest = Path(directory)
             shutil.copytree(ROOT / "custom_components" / DOMAIN, dest / "custom_components" / DOMAIN)
@@ -205,7 +269,7 @@ def run():
             example = (example.replace("climate.example_heating", DEVICES["thermostat"])
                        .replace("sensor.example_bedroom_temperature", DEVICES["bedroom_sensor"]))
             for case in cases:
-                helpers = example.split("\nsensor:")[0] if case == "migrate" else ""
+                helpers = example.split("\nsensor:")[0] if case in ("migrate", "migrate_humidifier") else ""
                 if case in ("yaml", "rollback"):
                     helpers = example
                 (dest / "configuration.yaml").write_text(BASE + helpers)

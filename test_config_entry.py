@@ -35,6 +35,16 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(pending({"trip": None, "boost": None, "samples": 16}))
 
 
+class PlatformTests(unittest.TestCase):
+    def test_humidifier_platforms_load_with_or_without_legacy_helpers(self):
+        from custom_components.bedroom_heat.settings import platform_groups
+        self.assertEqual(platform_groups({}), [("select", "datetime", "button")])
+        self.assertEqual(platform_groups({"humidifier": "humidifier.a"}),
+                         [("select", "datetime", "button", "number")])
+        self.assertEqual(platform_groups({"reuse_helpers": True}), [])
+        self.assertEqual(platform_groups({"reuse_helpers": True, "humidifier": "humidifier.a"}),
+                         [("select", "number")])
+
 class LifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_queued_tick_after_unload_never_evaluates(self):
         f = ScheduledTrip()

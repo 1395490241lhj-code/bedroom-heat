@@ -3,6 +3,8 @@ from dataclasses import dataclass, field
 
 DOMAIN = "bedroom_heat"
 PLATFORMS = ("select", "datetime", "button")
+HUMIDIFIER_PLATFORMS = ("select", "number")
+HUMIDIFIER_MODES = ["关闭", "仅记录", "自动"]
 CONTROL_OPTIONS = ["暂停", "自动"]
 AI_OPTIONS = ["仅本地", "OpenAI", "Claude", "Gemini"]
 LEGACY = {
@@ -18,6 +20,16 @@ LEGACY = {
 class Runtime:
     controls: dict = field(default_factory=dict)
     status: object | None = None
+    humidifier: dict = field(default_factory=dict)
+    humidifier_status: object | None = None
+    loaded: list = field(default_factory=list)  # Platform groups to unload, in setup order.
+
+
+def platform_groups(config):
+    """Platform groups forwarded before the sensor, in order."""
+    if config.get("reuse_helpers"):
+        return [HUMIDIFIER_PLATFORMS] if config.get("humidifier") else []
+    return [PLATFORMS + ("number",)] if config.get("humidifier") else [PLATFORMS]
 
 
 def bindings(config):

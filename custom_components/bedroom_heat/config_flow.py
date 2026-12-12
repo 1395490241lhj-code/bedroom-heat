@@ -92,7 +92,10 @@ class BedroomHeatFlow(ConfigFlow, domain=DOMAIN):
                 elif entry:
                     if bindings(data) != bindings(entry.data):
                         data["replace_bindings"] = bindings(entry.data)
-                    return self.async_update_reload_and_abort(entry, data=data)
+                    options = dict(entry.options)
+                    if data.get("humidifier") != entry.data.get("humidifier"):
+                        options.pop("humidifier_control", None)  # A new or removed humidifier starts off.
+                    return self.async_update_reload_and_abort(entry, data=data, options=options)
                 else:
                     if self.hass.data.get(DOMAIN) == "yaml":
                         return self.async_abort(reason="yaml_active")
