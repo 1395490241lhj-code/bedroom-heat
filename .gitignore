@@ -1,0 +1,45 @@
+# Runtime files and local configuration
+bedroom_heat.yaml
+configuration.yaml
+secrets.yaml
+automations.yaml
+*.local.yaml
+.env
+.env.*
+.storage/
+.cloud/
+.bedroom-heat-*/
+home-assistant.log*
+*.db
+*.db-*
+*.sqlite*
+*.key
+*.pem
+
+# Household measurements, research archives and deployment evidence
+本地资料/
+家用版/
+research/
+verification/
+evidence/
+*.csv
+*.log
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.jsonl
+*.bak
+
+# Developer tools
+.DS_Store
+.memorix/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+.coverage
+build/
+dist/

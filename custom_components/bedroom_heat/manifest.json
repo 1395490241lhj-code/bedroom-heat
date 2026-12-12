@@ -1,0 +1,20 @@
+{
+  "domain": "bedroom_heat",
+  "name": "Bedroom Heat",
+  "after_dependencies": [
+    "input_button",
+    "input_datetime",
+    "input_select"
+  ],
+  "codeowners": [
+    "@1395490241lhj-code"
+  ],
+  "config_flow": true,
+  "documentation": "https://github.com/1395490241lhj-code/bedroom-heat#readme",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/1395490241lhj-code/bedroom-heat/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "1.15.0b1"
+}

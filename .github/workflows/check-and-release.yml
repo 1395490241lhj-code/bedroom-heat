@@ -1,0 +1,97 @@
+name: Check and release Bedroom Heat
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish from main, matching manifest.json
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  repository:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate the Home Assistant integration
+        uses: home-assistant/actions/hassfest@9e9565e68f5a70d874202871f4c4064d23814235
+      - name: Check the custom repository
+        uses: hacs/action@1ebf01c408f29afcb6406bd431bc98fd8cbb15aa
+        with:
+          category: integration
+          comment: false
+          # Distribution is by custom repository. No OSI license or default catalog application.
+          ignore: license
+
+  isolated-ha:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      HA_IMAGE: ghcr.io/home-assistant/home-assistant:2026.11.3
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build a release ZIP and record the exact digest
+        id: build
+        run: |
+          python3 -B build_release.py --output dist
+          echo "digest=$(cut -d ' ' -f 1 dist/SHA256SUMS)" >> "$GITHUB_OUTPUT"
+      - name: Prepare Home Assistant
+        run: docker pull "$HA_IMAGE"
+      - name: Test the packaged files with synthetic devices and no network
+        run: python3 -B verify_ha.py --image "$HA_IMAGE" --package dist/bedroom_heat.zip
+
+  legacy-ha:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HA_IMAGE: ghcr.io/home-assistant/home-assistant:2026.10.4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check the pre-Marketplace Home Assistant runtime
+        run: |
+          python3 -B build_release.py --output dist
+          docker pull "$HA_IMAGE"
+          python3 -B verify_ha.py --image "$HA_IMAGE" --package dist/bedroom_heat.zip --only unit startup config
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: [repository, isolated-ha, legacy-ha]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify the release number and reproduce the tested package
+        env:
+          VERSION: ${{ inputs.version }}
+          DIGEST: ${{ needs.isolated-ha.outputs.digest }}
+        run: |
+          python3 -B build_release.py --version "$VERSION" --output dist
+          test "$DIGEST" = "$(cut -d ' ' -f 1 dist/SHA256SUMS)"
+      - name: Create a release without replacing any existing version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          flags=()
+          if [[ "$VERSION" == *b* ]]; then flags+=(--prerelease); fi
+          gh release create "$VERSION" --target "$GITHUB_SHA" --title "Bedroom Heat $VERSION" \
+            --generate-notes "${flags[@]}" dist/bedroom_heat.zip dist/SHA256SUMS

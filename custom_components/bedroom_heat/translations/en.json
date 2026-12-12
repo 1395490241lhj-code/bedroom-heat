@@ -1,0 +1,60 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect Bedroom Heat",
+        "description": "Choose devices already in Home Assistant. New controls start paused (暂停) and local only (仅本地). Check readings before selecting automatic control (自动).",
+        "data": {
+          "thermostat": "Thermostat",
+          "bedroom_sensor": "Bedroom temperature",
+          "living_sensor": "Living room temperature",
+          "weather": "Weather",
+          "erv_switch": "Ventilation switch",
+          "preheat_cap": "Return preheat ceiling",
+          "reuse_helpers": "Keep the five legacy YAML helpers"
+        },
+        "data_description": {
+          "thermostat": "Heating requires a current temperature and both target bounds.",
+          "living_sensor": "Without this reading the controller cannot detect an overheated living room.",
+          "erv_switch": "Only select ventilation equipment that this controller may switch on and off.",
+          "preheat_cap": "Limits return preheating only. Night and cold protection limits stay the same.",
+          "reuse_helpers": "For migration only. Preserve existing buttons, selectors, return time and Apple Home automations."
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Bedroom Heat",
+        "description": "Finish any trip and pending recovery, then choose paused (暂停) and local only (仅本地). Clearing an optional device disables that feature.",
+        "data": {
+          "thermostat": "Thermostat",
+          "bedroom_sensor": "Bedroom temperature",
+          "living_sensor": "Living room temperature",
+          "weather": "Weather",
+          "erv_switch": "Ventilation switch",
+          "preheat_cap": "Return preheat ceiling"
+        },
+        "data_description": {
+          "thermostat": "Heating requires a current temperature and both target bounds.",
+          "living_sensor": "Without this reading the controller cannot detect an overheated living room.",
+          "erv_switch": "Only select ventilation equipment that this controller may switch on and off.",
+          "preheat_cap": "Limits return preheating only. Night and cold protection limits stay the same."
+        }
+      }
+    },
+    "error": {
+      "metric": "Set Home Assistant to Celsius.",
+      "unavailable": "Select an available entity of the indicated type.",
+      "temperature": "Choose a temperature sensor reporting 5 to 40 °C in Celsius.",
+      "range": "Check heating support, current temperature and both target bounds.",
+      "duplicate": "Choose a different sensor for the living room.",
+      "invalid_cap": "Select 24 to 25.5 °C in 0.5 °C steps.",
+      "busy": "Finish pending operations in the original installation, then pause control and select local only.",
+      "helpers": "Keep all five YAML helpers available, with control paused and AI set to local only.",
+      "mapping_conflict": "Use the original devices to migrate. Change them later using Reconfigure."
+    },
+    "abort": {
+      "yaml_active": "The YAML controller is active. Keep it or follow the migration guide to remove only the sensor platform and restart.",
+      "already_configured": "Bedroom Heat is already configured. Reconfigure the existing entry.",
+      "single_instance_allowed": "Only one Bedroom Heat controller is supported."
+    }
+  }
+}

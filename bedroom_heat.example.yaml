@@ -1,0 +1,33 @@
+# Apple Home signals the first arrival and last departure through separate helpers.
+input_button:
+  bedroom_heat_departure:
+    name: 全家离家通知
+    icon: mdi:home-export-outline
+  bedroom_heat_arrival:
+    name: 第一人到家通知
+    icon: mdi:home-import-outline
+input_select:
+  bedroom_heat_ai:
+    name: 卧室预热首选 AI
+    options: [仅本地, OpenAI, Claude, Gemini]
+    icon: mdi:cloud-outline
+  bedroom_heat_control:
+    name: 卧室回家预热模式
+    options: [暂停, 自动]
+    icon: mdi:home-thermometer
+input_datetime:
+  bedroom_heat_return:
+    name: 本次预计到家（可选）
+    has_date: true
+    has_time: true
+    icon: mdi:home-clock
+sensor:
+  - platform: bedroom_heat
+
+    # Replace the two required IDs. Use distinct temperature sensors in °C.
+    thermostat: climate.example_heating
+    bedroom_sensor: sensor.example_bedroom_temperature
+    # Delete unused options. An omitted switch is never controlled.
+    living_sensor: sensor.example_living_temperature
+    weather: weather.example_home
+    # erv_switch: switch.example_ventilation

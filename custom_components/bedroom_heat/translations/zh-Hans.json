@@ -1,0 +1,60 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "连接卧室温控设备",
+        "description": "请选择已接入 Home Assistant 的设备。新装默认暂停温控、仅用本地策略。确认读数后，再到设备页选择「自动」。",
+        "data": {
+          "thermostat": "恒温器",
+          "bedroom_sensor": "卧室温度",
+          "living_sensor": "客厅温度",
+          "weather": "天气",
+          "erv_switch": "新风开关",
+          "preheat_cap": "回家预热设定上限",
+          "reuse_helpers": "沿用旧版 YAML 的五个辅助实体"
+        },
+        "data_description": {
+          "thermostat": "需要支持制热并能回读当前温度和目标温度上下限。",
+          "living_sensor": "未选择时，无法根据客厅过热情况阻止升温。",
+          "erv_switch": "仅选择确实允许温控系统开关的新风设备。",
+          "preheat_cap": "只限制回家预热，不改变夜间和低温保护上限。",
+          "reuse_helpers": "仅供迁移。保留原按钮、模式和预计到家时间，继续使用原 Apple 家庭自动化。新装请勿勾选。"
+        }
+      },
+      "reconfigure": {
+        "title": "调整卧室温控设置",
+        "description": "请在行程和设备恢复结束后，选择「暂停」与「仅本地」再保存。移除可选设备会停用相应功能。",
+        "data": {
+          "thermostat": "恒温器",
+          "bedroom_sensor": "卧室温度",
+          "living_sensor": "客厅温度",
+          "weather": "天气",
+          "erv_switch": "新风开关",
+          "preheat_cap": "回家预热设定上限"
+        },
+        "data_description": {
+          "thermostat": "需要支持制热并能回读当前温度和目标温度上下限。",
+          "living_sensor": "未选择时，无法根据客厅过热情况阻止升温。",
+          "erv_switch": "仅选择确实允许温控系统开关的新风设备。",
+          "preheat_cap": "只限制回家预热，不改变夜间和低温保护上限。"
+        }
+      }
+    },
+    "error": {
+      "metric": "请将 Home Assistant 温度单位设为摄氏度。",
+      "unavailable": "请选择当前有可用读数的对应设备。",
+      "temperature": "请选择读数为 5 至 40°C 的摄氏温度传感器。",
+      "range": "无法确认制热能力或完整温控范围，请检查设备当前温度和上下限。",
+      "duplicate": "卧室和客厅必须使用不同的温度传感器。",
+      "invalid_cap": "请选择 24 至 25.5°C 之间的数值，步长 0.5°C。",
+      "busy": "当前有行程、待恢复操作或控制仍开启。请先从原配置完成恢复，选择「暂停」和「仅本地」后重试。",
+      "helpers": "请保留旧版五个辅助实体，确认它们可用并选中「暂停」和「仅本地」。",
+      "mapping_conflict": "设备与已保存的记录不符。先使用原设备完成迁移，再从「重新配置」更换。"
+    },
+    "abort": {
+      "yaml_active": "原 YAML 控制器仍在运行。可继续使用原配置。如需迁移，请先按说明仅移除原 sensor 平台段并重启。",
+      "already_configured": "已有一个 Bedroom Heat 控制器。请在原集成中重新配置。",
+      "single_instance_allowed": "只能配置一套卧室温控设备。"
+    }
+  }
+}
