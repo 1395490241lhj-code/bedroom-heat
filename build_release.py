@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parent
 COMPONENT = ROOT / "custom_components" / "bedroom_heat"
 FILES = (
     "__init__.py", "boost.py", "button.py", "cold_policy.py", "config.py", "config_flow.py",
-    "controls.py", "datetime.py", "humidity_policy.py", "night.py", "observations.py", "policy.py",
-    "presence.py", "records.py", "select.py", "sensor.py", "settings.py", "manifest.json", "strings.json",
+    "controls.py", "datetime.py", "humidifier_core.py", "humidity_policy.py", "night.py", "observations.py",
+    "policy.py", "presence.py", "records.py", "select.py", "sensor.py", "settings.py", "manifest.json", "strings.json",
     "translations/en.json", "translations/zh-Hans.json", "brand/icon.png", "brand/icon@2x.png",
 )
 ASSET = "bedroom_heat.zip"

@@ -1,0 +1,176 @@
+"""Standalone offline checks: python3 -B -m unittest test_humidifier_core."""
+import unittest
+
+from custom_components.bedroom_heat.humidifier_core import Decision, HumidifierCore, Reading
+from custom_components.bedroom_heat.humidity_policy import Cap
+
+M = 60
+
+
+def r(target, *, mode="auto", on=True, available=True):
+    return Reading(available, on, mode, target, 50.0, 1, 70)
+
+
+def running(owner=55):
+    core = HumidifierCore("humidifier.a")
+    core.start(r(owner), 0)
+    return core
+
+
+class OwnershipTests(unittest.TestCase):
+    def test_cap_below_owner_is_written_once_and_confirmed(self):
+        core = running()
+        self.assertEqual(core.owner, 55)
+        self.assertEqual(core.decide(r(55), 55, 0, writable=True), Decision("steady"))
+        self.assertEqual(core.decide(r(55), 50, 0, writable=True), Decision("lower", send=50))
+        core.sending(50, 0, retry=False)
+        self.assertEqual(core.observe(r(50), 5), "confirmed")
+        self.assertEqual(core.decide(r(50), 50, 10 * M, writable=True), Decision("steady"))
+        self.assertEqual(core.owner, 55)
+
+    def test_owner_above_the_cap_is_pushed_back_after_30_minutes(self):
+        core = running()
+        core.sending(50, 0, retry=False)
+        core.observe(r(50), 5)
+        self.assertEqual(core.observe(r(60), 100), "owner")
+        self.assertEqual(core.owner, 60)
+        self.assertEqual(core.decide(r(60), 50, 100 + 30 * M - 1, writable=True), Decision("hold"))
+        self.assertEqual(core.decide(r(60), 50, 100 + 30 * M, writable=True), Decision("lower", send=50))
+
+    def test_owner_below_the_cap_is_kept_and_a_cap_rise_restores_the_owner(self):
+        core = running()
+        self.assertEqual(core.observe(r(45), 100), "owner")
+        self.assertEqual(core.decide(r(45), 45, 100 + 60 * M, writable=True), Decision("steady"))
+        core = running()
+        core.sending(45, 0, retry=False)
+        core.observe(r(45), 5)
+        self.assertEqual(core.decide(r(45), 55, 10 * M, writable=True), Decision("restore", send=55))
+
+    def test_writes_are_spaced_and_a_new_target_replaces_a_pending_retry(self):
+        core = running()
+        core.sending(50, 0, retry=False)
+        self.assertEqual(core.decide(r(55), 45, 10 * M - 1, writable=True), Decision("spacing"))
+        self.assertEqual(core.decide(r(55), 45, 10 * M, writable=True), Decision("lower", send=45))
+
+    def test_unconfirmed_command_is_tried_twice_then_left_until_the_target_changes(self):
+        core = running()
+        core.sending(50, 0, retry=False)
+        self.assertEqual(core.decide(r(55), 50, 119, writable=True), Decision("waiting_echo"))
+        self.assertEqual(core.decide(r(55), 50, 120, writable=True), Decision("retry", send=50, retry=True))
+        core.sending(50, 120, retry=True)
+        self.assertEqual(core.decide(r(55), 50, 240, writable=True), Decision("gave_up", gave_up=50))
+        self.assertEqual(core.decide(r(55), 50, 3600, writable=True), Decision("gave_up"))
+        self.assertEqual(core.decide(r(55), 45, 3600, writable=True), Decision("lower", send=45))
+
+    def test_late_echoes(self):
+        core = running()
+        core.sending(50, 0, retry=False)
+        self.assertEqual(core.observe(r(50), 90), "confirmed")          # a timeout is still a success
+        self.assertEqual(core.decide(r(50), 50, 120, writable=True), Decision("steady"))
+        core = running()
+        core.sending(50, 0, retry=False)
+        self.assertEqual(core.observe(r(60), 10), "owner")
+        self.assertEqual(core.observe(r(50), 20), "late_echo")          # does not end the hold
+        self.assertEqual((core.owner, core.holding(20)), (60, True))
+        self.assertEqual(core.decide(r(50), 60, 10 + 30 * M, writable=True), Decision("restore", send=60))
+
+    def test_only_the_latest_command_confirms_and_old_values_then_belong_to_the_owner(self):
+        core = running()
+        core.sending(50, 0, retry=False)
+        core.sending(45, 10 * M, retry=False)
+        self.assertEqual(core.observe(r(50), 10 * M + 10), "own_echo")
+        self.assertEqual(core.observe(r(45), 10 * M + 20), "confirmed")
+        self.assertEqual(core.observe(r(50), 10 * M + 30), "owner")
+        self.assertEqual(core.owner, 50)
+
+    def test_own_values_expire_15_minutes_after_the_last_send(self):
+        core = running()
+        core.sending(50, 0, retry=False)
+        core.sending(50, 120, retry=True)
+        core.decide(r(55), 50, 240, writable=True)                       # gives up
+        self.assertEqual(core.observe(r(50), 120 + 15 * M + 1), "owner")
+
+    def test_device_must_stay_in_auto_for_30_minutes_after_leaving_it(self):
+        for leave in (r(55, mode="manual_3"), r(55, mode="sleep"), r(55, on=False)):
+            with self.subTest(leave=leave):
+                core = running()
+                core.observe(leave, 0)
+                self.assertEqual(core.decide(leave, 50, 0, writable=True), Decision("device_off_auto"))
+                core.observe(r(55), 60)
+                self.assertEqual(core.decide(r(55), 50, 60 + 30 * M - 1, writable=True), Decision("device_wait"))
+                core.observe(r(55, mode=None), 120)                      # unknown mode: no new wait, no write
+                self.assertEqual(core.decide(r(55, mode=None), 50, 600, writable=True),
+                                 Decision("device_off_auto"))
+                self.assertEqual(core.decide(r(55), 50, 60 + 30 * M, writable=True), Decision("lower", send=50))
+
+    def test_unavailable_device_pauses_retries_without_spending_attempts(self):
+        core = running()
+        core.sending(50, 0, retry=False)
+        gone = r(None, available=False)
+        self.assertIsNone(core.observe(gone, 60))
+        self.assertEqual(core.decide(gone, 50, 10 * M, writable=True), Decision("unavailable"))
+        self.assertEqual(core.decide(r(55), 50, 12 * M, writable=True), Decision("retry", send=50, retry=True))
+
+    def test_recording_never_sends_and_keeps_commands_in_flight(self):
+        core = running()
+        self.assertEqual(core.decide(r(55), 50, 0, writable=False), Decision("lower", would_send=50))
+        self.assertEqual(core.observe(r(60), 10), "owner")
+        self.assertEqual(core.decide(r(60), 50, 20, writable=False), Decision("hold"))
+        core = running()
+        core.sending(50, 0, retry=False)
+        self.assertEqual(core.decide(r(55), 50, 5 * M, writable=False), Decision("retry", would_send=50))
+        self.assertEqual(core.observe(r(50), 6 * M), "confirmed")
+
+    def test_cancelled_send_leaves_no_trace(self):
+        core = running()
+        before = core.to_dict()
+        core.sending(50, 0, retry=False)
+        core.cancel_sending()
+        self.assertEqual(core.to_dict(), before)
+
+    def test_saved_state_survives_restart_but_not_a_device_swap(self):
+        core = running()
+        core.cap = Cap(50, 0)
+        core.sending(50, 0, retry=False)
+        saved = core.to_dict()
+        again = HumidifierCore("humidifier.a", saved)
+        self.assertEqual(again.cap, Cap(50, 0))
+        self.assertEqual(again.observe(r(50), 30), "confirmed")         # echo after a restart is ours
+        again = HumidifierCore("humidifier.a", running().to_dict())
+        self.assertEqual(again.observe(r(60), 100), "owner")            # changed while HA was down
+        self.assertTrue(again.holding(100))
+        other = HumidifierCore("humidifier.b", saved)
+        self.assertEqual((other.monitoring, other.owner, other.cap), (False, None, None))
+
+    def test_monitoring_starts_from_the_current_device_value(self):
+        core = running()
+        core.sending(50, 0, retry=False)
+        core.observe(r(50), 5)
+        core.stop()
+        core.start(r(50), 100)
+        self.assertEqual((core.owner, core.holding(100)), (50, False))
+        core = HumidifierCore("humidifier.a")
+        core.start(r(None, available=False), 0)
+        self.assertIsNone(core.owner)
+        self.assertIsNone(core.observe(r(55), 60))
+        self.assertEqual((core.owner, core.holding(60)), (55, False))
+
+
+    def test_start_adopts_a_value_we_sent_only_after_it_expired(self):
+        core = running()
+        core.sending(50, 0, retry=False)
+        core.stop()
+        core.start(r(50), 60)
+        self.assertEqual(core.owner, 55)
+        core.stop()
+        core.start(r(50), 15 * M + 1)
+        self.assertEqual(core.owner, 50)
+
+    def test_corrupt_saved_state_starts_empty(self):
+        saved = running().to_dict()
+        saved["sent"] = {"value": "50", "at": 0, "attempts": 1}
+        core = HumidifierCore("humidifier.a", saved)
+        self.assertEqual((core.monitoring, core.owner, core.sent), (False, None, None))
+
+if __name__ == "__main__":
+    unittest.main()
