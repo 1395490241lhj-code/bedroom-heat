@@ -75,7 +75,102 @@ async def exercise(case):
                                           {"entity_id": entity_id, **args}, blocking=True)
             await hass.async_block_till_done()
 
-        if case in ("localized", "localized_restart"):
+        if case == "single_restart":
+            entry, = entries.async_entries(DOMAIN)
+            status = await loaded(entry)
+            assert status._thermostat_type == "single" and status._prefs.away == 22
+            assert (await store.async_load())["bindings"]["thermostat_type"] == "single"
+            assert not calls
+            # A different interface is available, but it must be accepted in Reconfigure.
+            assert "target_temp_low" not in status._unit().attributes
+            ctx = {"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+            done = await submit(await flow.async_init(DOMAIN, context=ctx), SETTINGS)
+            assert done["reason"] == "reconfigure_successful"
+            status = await loaded(entry)
+            assert status._thermostat_type == "range" and not calls
+            assert "thermostat_type" not in (await store.async_load())["bindings"]
+        elif case in ("single", "grid_range"):
+            single = case != "grid_range"
+            attrs = {"min_temp": 7, "max_temp": 30, "target_temp_step": 1, "current_temperature": 23.1,
+                     "supported_features": 1 if single else 2}
+            key = "temperature" if single else "target_temp_low"
+            if not single:
+                attrs["target_temp_high"] = 29
+
+            def report(value, **extra):
+                hass.states.async_set("climate.fixture", "heat", attrs | {key: value} | extra)
+
+            report(24)
+            form = await start()
+            for extra in ({"target_temp_step": 0}, {"temperature_unit": "°F"}, {"max_temp": 18},
+                          {"supported_features": 2 if single else 1}, {"current_temperature": None},
+                          {"target_temp_high": 28, "target_temp_low": None}):
+                report(24, **extra)
+                form = await submit(form, SETTINGS)
+                assert form["errors"].get("thermostat") and not calls
+            report(24)
+            form = await submit(form, SETTINGS)
+            assert form["step_id"] == "targets" and not entries.async_entries(DOMAIN), form
+            for lang in ("en", "zh-Hans"):
+                texts = await translation.async_get_translations(hass, lang, "config", {DOMAIN})
+                assert texts["component.bedroom_heat.config.step.targets.data.away"]
+            assert {str(k): k.description.get("suggested_value") for k in form["data_schema"].schema} == {
+                "home": 24, "away": 22}
+            form = await submit(form, {"home": 23, "away": 23})
+            assert form["errors"].get("base") and not calls
+            result = await submit(form, {"home": 24, "away": 22})
+            assert result["type"] == "create_entry", result.get("errors")
+            entry = result["result"]
+            status = await loaded(entry)
+            assert status._thermostat_type == ("single" if single else "range")
+            assert status._prefs.away == 22 and not calls
+            assert hass.states.is_state(status._mode, "暂停") and hass.states.is_state(status._ai, "仅本地")
+            await invoke(status._mode, "select_option", option="自动")
+            await invoke(status._departure, "press")
+            assert len(calls) == 1 and calls[0][2][key] == 22, calls
+            report(22)
+            await hass.async_block_till_done()
+            assert not status._setback
+            # A warm bedroom needs the regular return setting, without a temporary raise.
+            hass.states.async_set("sensor.bedroom", "23.1", {"unit_of_measurement": "°C"})
+            await hass.async_block_till_done()
+            await invoke(status._arrival, "press")
+            assert [p[2][key] for p in calls] == [22, 24], calls
+            for domain, service, data in calls:
+                assert (domain, service) == ("climate", "set_temperature")
+                assert set(data) == ({"entity_id", key} if single else {"entity_id", key, "target_temp_high"})
+                assert single or data["target_temp_high"] == 29
+            report(24)
+            await hass.async_block_till_done()
+            await invoke(status._mode, "select_option", option="暂停")
+            assert not status._trip and len(calls) == 2
+        elif case == "fine_grid":
+            attrs = {"min_temp": 7, "max_temp": 30, "target_temp_step": 0.25, "current_temperature": 23.1,
+                     "supported_features": 1, "temperature": 24}
+            hass.states.async_set("climate.fixture", "heat", attrs)
+            result = await submit(await start(), SETTINGS)
+            entry = result["result"]
+            await loaded(entry)
+            options = entries.options
+            f = await options.async_init(entry.entry_id)
+            f = await options.async_configure(f["flow_id"], {})
+            f = await options.async_configure(f["flow_id"], {
+                "start": "17:00:00", "switch": "22:00:00", "wake": "08:00:00",
+                "first_priority": "living_room", "second_priority": "bedroom"})
+            for field, spec in f["data_schema"].schema.items():
+                if str(field) in ("away", "home"):
+                    assert spec.config["step"] == 0.25
+            temps = {"away": 21.25, "home": 23.75, "sleep_low": 22, "sleep_high": 23,
+                     "living_limit": 25, "bedroom_limit": 25.2, "manual_minutes": 30}
+            hass.states.async_set("climate.fixture", "heat", attrs | {"target_temp_step": 1})
+            f = await options.async_configure(f["flow_id"], temps)
+            assert f["errors"]["base"] == "device_limits" and not calls
+            hass.states.async_set("climate.fixture", "heat", attrs)
+            result = await options.async_configure(f["flow_id"], temps)
+            assert result["type"] == "create_entry", result.get("errors")
+            status = await loaded(entry)
+            assert status._prefs.home == 23.75 and status._prefs.away == 21.25 and not calls
+        elif case in ("localized", "localized_restart"):
             hass.states.async_set("weather.fixture", "cloudy", {"temperature": -10, "temperature_unit": "°C"})
             hass.states.async_set("humidifier.fixture", "on", HUMIDIFIER)
             devices = {**DEVICES, "weather": "weather.fixture", "humidifier": "humidifier.fixture",
@@ -347,6 +442,14 @@ async def exercise(case):
             assert not calls
             await invoke(status._mode, "select_option", option="暂停")
             assert not status._trip
+        elif case == "yaml_single":
+            assert (await start())["reason"] == "yaml_active" and not calls
+            hass.states.async_set("climate.fixture", "heat", {"temperature": 24, "current_temperature": 22.3,
+                                  "target_temp_step": 1, "min_temp": 7, "max_temp": 30, "supported_features": 1})
+            await invoke("input_select.bedroom_heat_control", "select_option", option="自动")
+            await invoke("input_button.bedroom_heat_departure", "press")
+            assert calls == [("climate", "set_temperature", {"entity_id": "climate.fixture", "temperature": 22})]
+            assert (await store.async_load())["bindings"]["thermostat_type"] == "single"
         elif case in ("yaml_preferences", "yaml_localized"):
             assert (await start())["reason"] == "yaml_active" and not calls
             if case == "yaml_localized":
@@ -549,7 +652,8 @@ def run():
     for cases in (("new", "restart"), ("yaml", "migrate", "rollback"), ("humidifier",),
                   ("yaml", "migrate_humidifier"), ("preferences", "preferences_restart"),
                   ("preferences_guards",), ("yaml_preferences",), ("localized", "localized_restart"),
-                  ("localized_upgrade",), ("yaml", "migrate_localized"), ("yaml_localized",)):
+                  ("localized_upgrade",), ("yaml", "migrate_localized"), ("yaml_localized",),
+                  ("single", "single_restart"), ("grid_range",), ("fine_grid",), ("yaml_single",)):
         with TemporaryDirectory(prefix="bedroom-ui-") as directory:
             dest = Path(directory)
             shutil.copytree(ROOT / "custom_components" / DOMAIN, dest / "custom_components" / DOMAIN)
@@ -561,6 +665,8 @@ def run():
                 helpers = example.split("\nsensor:")[0] if case.startswith("migrate") else ""
                 if case in ("yaml", "rollback"):
                     helpers = example
+                elif case == "yaml_single":
+                    helpers = example + "\n    thermostat_type: single\n    preferences: {away: 22, home: 24}\n"
                 elif case in ("yaml_preferences", "yaml_localized"):
                     helpers = example + ("\n    localized_entities: true" if case == "yaml_localized" else "") + """
     preferences:

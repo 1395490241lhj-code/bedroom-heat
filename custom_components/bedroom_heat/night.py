@@ -4,9 +4,10 @@ Pure logic. The sensor module does the thermostat I/O and never sends a value th
 Temperatures are degrees Celsius. Times are epoch seconds unless a name says local.
 """
 from datetime import datetime
-from math import ceil, floor, isfinite
+from math import ceil, isfinite
 
 from .preferences import DEFAULTS
+from .thermostat import Grid
 
 ACTUATE = True  # False records the proposals only and writes nothing to the thermostat.
 ERV_END_HOUR = 8
@@ -14,7 +15,7 @@ ERV_START_HOUR = 20  # The fresh-air unit is left alone through cooking and dinn
 DEADBAND = 1.0  # The thermostat starts heating about this far below its setpoint and stops at the setpoint.
 ERV_BELOW = 21.5  # The fresh-air unit may only be switched off while the bedroom is colder than this.
 LOW_MIN, LOW_MAX = 22.5, 25.5
-STEP = 0.5  # The usual move per decision. Reaching heat_level or rest_level may take more.
+DEFAULT_GRID = Grid()
 WALL_LIMIT = 26.0  # Above this wall reading the setpoint is not raised.
 LIVING_MARGIN = 0.3  # Advisory only. Avoid anticipating a start close to a rising living-room limit.
 LIVING_HOT_SECONDS = 10 * 60
@@ -36,14 +37,21 @@ def _number(value):
     return type(value) in (int, float) and isfinite(value)
 
 
-def heat_level(wall):
+def heat_level(wall, grid=DEFAULT_GRID):
     """Lowest setpoint at which the thermostat heats at this wall reading."""
-    return ceil((wall + DEADBAND) * 2) / 2
+    return grid.snap(wall + DEADBAND, up=True)
 
 
-def rest_level(wall):
+def rest_level(wall, grid=DEFAULT_GRID):
     """Highest setpoint in the night range at which heating has stopped at this wall reading."""
-    return max(LOW_MIN, floor(wall * 2) / 2)
+    floor = LOW_MIN if grid.minimum is None else max(LOW_MIN, grid.minimum)
+    return max(grid.snap(floor, up=True), grid.snap(wall, up=False))
+
+
+def limits(grid, high=LOW_MAX):
+    """Return the first and last setpoints inside the night window and physical range."""
+    high = min(LOW_MAX, high) if _number(high) else LOW_MAX
+    return (grid.fit(LOW_MIN, LOW_MIN, high, up=True), grid.fit(high, LOW_MIN, high, up=False))
 
 
 def living_limit(evening, prefs=DEFAULTS):
@@ -72,15 +80,16 @@ class LivingHeat:
             self.since, self.limit, self.served = stamp, limit, False
         self.last = stamp
 
-    def target(self, now, *, evening, room, living, wall, low, high, retry=False):
+    def target(self, now, *, evening, room, living, wall, low, high, retry=False, grid=DEFAULT_GRID):
         """One stop per hot spell, only while the bedroom has reached its comfort band."""
         if ((self.served and not retry) or self.last is None or self.evening != evening
                 or not all(_number(v) for v in (now, room, living, wall, low, high))
                 or not 0 <= now - self.last <= FRESH or self.last - self.since < LIVING_HOT_SECONDS
                 or living < self.limit or not self.prefs.sleep_low <= room < self.prefs.sleep_high
-                or low % STEP or not LOW_MIN <= wall < low <= min(LOW_MAX, high)):
+                or not grid.accepts(low) or not LOW_MIN <= wall < low <= min(LOW_MAX, high)):
             return None
-        return rest_level(wall)
+        target = rest_level(wall, grid)
+        return target if target < low else None
 
 
 def in_window(local, prefs=DEFAULTS):
@@ -124,33 +133,36 @@ def forecast_low(forecast, now, until):
     return min(lows) if lows else None
 
 
-def structure(fans, erv=False):
+def structure(fans, erv=False, *, grid=DEFAULT_GRID, high=LOW_MAX):
     """ai_task structured-output fields. Returning the current values means no change.
 
     erv adds the fresh-air field. It is asked for only while night control may switch that unit.
     """
+    lower, upper = limits(grid, high)
     fields = {
-        "setpoint": {"required": True, "selector": {"number": {"min": LOW_MIN, "max": LOW_MAX, "step": 0.5}}},
-        "fan": {"required": True, "selector": {"select": {"options": list(fans)}}},
+        "setpoint": {"required": True, "selector": {"number": {"min": lower, "max": upper, "step": grid.step}}},
         "reason": {"required": True, "selector": {"text": {}}},
     }
+    if fans:
+        fields["fan"] = {"required": True, "selector": {"select": {"options": list(fans)}}}
     if erv:
         fields["erv"] = {"required": True, "selector": {"select": {"options": ["on", "off"]}}}
     return fields
 
 
-def validate(data, high, fans, erv=False):
+def validate(data, high, fans, erv=False, *, grid=DEFAULT_GRID):
     """Return {setpoint, fan, reason[, erv]} if the answer is inside every local limit, else None."""
-    if not isinstance(data, dict) or set(data) != {"setpoint", "fan", "reason"} | ({"erv"} if erv else set()):
+    keys = {"setpoint", "reason"} | ({"fan"} if fans else set()) | ({"erv"} if erv else set())
+    if not isinstance(data, dict) or set(data) != keys:
         return None
     if erv and data["erv"] not in ("on", "off"):
         return None
-    setpoint, fan, reason = data["setpoint"], data["fan"], data["reason"]
-    if not _number(setpoint) or not LOW_MIN <= setpoint <= LOW_MAX or setpoint * 2 != int(setpoint * 2):
+    setpoint, fan, reason = data["setpoint"], data.get("fan"), data["reason"]
+    if not _number(setpoint) or not LOW_MIN <= setpoint <= LOW_MAX or not grid.accepts(setpoint):
         return None
     if _number(high) and setpoint > high:
         return None
-    if fan not in fans or not isinstance(reason, str) or not reason.strip():
+    if (fans and fan not in fans) or not isinstance(reason, str) or not reason.strip():
         return None
     answer = {"setpoint": float(setpoint), "fan": fan, "reason": reason.strip()[:200]}
     return answer | {"erv": data["erv"]} if erv else answer
@@ -174,7 +186,7 @@ def erv_guard(asked, *, state, record, room, now):
     return record["want"] if stay else "on" if record["want"] == "off" else "off"
 
 
-def guard(proposal, *, low, high, fan, wall, fans, living=None, room=None, evening=False, prefs=DEFAULTS):
+def guard(proposal, *, low, high, fan, wall, fans, living=None, room=None, evening=False, prefs=DEFAULTS, grid=DEFAULT_GRID):
     """Clamp a validated proposal to what may be written now. Unchanged values mean no write.
 
     The evening flag indicates living-room priority, regardless of clock time.
@@ -184,29 +196,34 @@ def guard(proposal, *, low, high, fan, wall, fans, living=None, room=None, eveni
     """
     setpoint, wanted, reason = proposal["setpoint"], proposal["fan"], proposal["reason"]
     known = _number(wall)
-    if not LOW_MIN <= low <= LOW_MAX or low * 2 != int(low * 2):
+    if not LOW_MIN <= low <= LOW_MAX or not grid.accepts(low):
         setpoint = low  # A setpoint outside the night range was chosen by the owner. Leave it.
     elif _number(room) and room >= prefs.sleep_high:
-        setpoint = min(low, rest_level(wall) if known else max(LOW_MIN, low - STEP))
+        setpoint = min(low, rest_level(wall, grid) if known else max(limits(grid, high)[0], low - grid.step))
         reason = f"卧室已到 {prefs.sleep_high:g}°C · 停止加热等降温"
     else:
-        cap = int(min(LOW_MAX, high) * 2) / 2
-        top = min(max(low + STEP, heat_level(wall) if known else low), cap)
-        bottom = min(low - STEP, rest_level(wall)) if known else low - STEP  # Stopping the heat may take one move.
+        bottom_limit, cap = limits(grid, high)
+        top = min(max(low + grid.step, heat_level(wall, grid) if known else low), cap)
+        bottom = min(low - grid.step, rest_level(wall, grid)) if known else low - grid.step
+        bottom = max(bottom_limit, bottom)
         setpoint = min(max(setpoint, bottom), max(top, low))
         line = prefs.evening_cold if evening else prefs.sleep_low
         warm = _number(living) and living >= living_limit(evening, prefs)
         # In the evening a warm main floor leaves the choice to the model: it may also go down.
-        lifted = (_number(room) and room < line and known and setpoint < min(heat_level(wall), top)
+        lifted = (_number(room) and room < line and known and setpoint < min(heat_level(wall, grid), top)
                   and not (evening and warm))
         if lifted:
-            setpoint = min(heat_level(wall), top)
-            reason = (f"卧室低于 {line:g}°C · 设定提到能启动加热的温度" if setpoint >= heat_level(wall) else
+            setpoint = min(heat_level(wall, grid), top)
+            reason = (f"卧室低于 {line:g}°C · 设定提到能启动加热的温度" if setpoint >= heat_level(wall, grid) else
                       f"卧室低于 {line:g}°C · 设定已到上限，墙温降下来才会加热")
         if setpoint > low and (not (known and wall <= WALL_LIMIT) or warm):
             setpoint = low
             if lifted:
                 reason = f"卧室低于 {line:g}°C · 墙温或客厅已偏高，不再上调"
+    if setpoint != low:
+        setpoint = round(setpoint, 8)
+        if not grid.accepts(setpoint):
+            setpoint = low
     if fan not in FANS or wanted not in FANS or wanted not in fans:
         wanted = fan  # A fan mode outside the allowed set could not be restored. Leave it.
     if reason == proposal["reason"] and setpoint != proposal["setpoint"]:
@@ -214,7 +231,7 @@ def guard(proposal, *, low, high, fan, wall, fans, living=None, room=None, eveni
     return {"setpoint": float(setpoint), "fan": wanted, "reason": reason}
 
 
-def writable(field, value, *, high, floor, restore):
+def writable(field, value, *, high, floor, restore, grid=DEFAULT_GRID):
     """Last check where the thermostat is written, also for a session loaded from the store.
 
     high is the thermostat's current upper bound and floor the setpoint from before the night.
@@ -222,12 +239,12 @@ def writable(field, value, *, high, floor, restore):
     """
     if field == "fan":
         return value in FANS  # "high" is not in FANS.
-    if not (_number(value) and LOW_MIN <= value <= min(LOW_MAX, high) and value * 2 == int(value * 2)):
+    if not (_number(value) and LOW_MIN <= value <= min(LOW_MAX, high) and grid.accepts(value)):
         return False
     return value == floor if restore else True
 
 
-def fallback(inputs, drop, fans, prefs=DEFAULTS):
+def fallback(inputs, drop, fans, prefs=DEFAULTS, *, grid=DEFAULT_GRID):
     """Local rule when no model answer is usable: choose the fan, and heat a cold bedroom.
 
     drop is how far the bedroom fell over about the last hour, or None when unknown. A colder
@@ -251,8 +268,9 @@ def fallback(inputs, drop, fans, prefs=DEFAULTS):
     usable = [name for name in FANS[:level + 1] if name in fans]
     setpoint, wall, bound = inputs["heat_setpoint_c"], inputs.get("wall_c"), inputs.get("upper_bound_c")
     if room < prefs.sleep_low and _number(wall) and LOW_MIN <= setpoint <= LOW_MAX:
-        cap = int(min(LOW_MAX, bound if _number(bound) else LOW_MAX) * 2) / 2
-        setpoint = max(setpoint, min(heat_level(wall), cap))
+        _, cap = limits(grid, bound)
+        if cap is not None:
+            setpoint = max(setpoint, min(heat_level(wall, grid), cap))
     return {"setpoint": float(setpoint), "fan": usable[-1] if usable else current,
             "reason": "本地规则：" + why}
 
@@ -278,7 +296,7 @@ def living_rising(inputs, history, prefs=DEFAULTS):
                 and round(living - previous[0], 2) >= LIVING_MARGIN)
 
 
-def early_heat_option(inputs, history, prefs=DEFAULTS):
+def early_heat_option(inputs, history, prefs=DEFAULTS, *, grid=DEFAULT_GRID):
     """A reachable start for the model to consider while the bedroom is still in band."""
     room, wall, living = (inputs.get(key) for key in ("bedroom_c", "wall_c", "living_c"))
     low, high = inputs.get("heat_setpoint_c"), inputs.get("upper_bound_c")
@@ -287,8 +305,8 @@ def early_heat_option(inputs, history, prefs=DEFAULTS):
             or not all(_number(v) for v in (room, wall, living, low, high))
             or not prefs.sleep_low <= room < (prefs.sleep_low + prefs.sleep_high) / 2 or limit is None or living >= limit):
         return None
-    target = heat_level(wall)
-    if low % STEP or not LOW_MIN <= low < target <= min(LOW_MAX, high):
+    target = heat_level(wall, grid)
+    if not grid.accepts(low) or not grid.accepts(target) or not LOW_MIN <= low < target <= min(LOW_MAX, high):
         return None
     older, recent = history[-2:]
     first, last = older.get("bedroom_c"), recent.get("bedroom_c")
@@ -305,21 +323,24 @@ def early_heat_option(inputs, history, prefs=DEFAULTS):
     return target if falling_outside or cool_forecast else None
 
 
-def prompt(inputs, history, erv=False, prefs=DEFAULTS, *, language="zh-Hans"):
+def prompt(inputs, history, erv=False, prefs=DEFAULTS, *, language="zh-Hans", grid=DEFAULT_GRID, fan_control=True):
     """Numbers only: no address, people, device list or account data."""
     wall, bound = inputs.get("wall_c"), inputs.get("upper_bound_c")
-    cap = int(min(LOW_MAX, bound if _number(bound) else LOW_MAX) * 2) / 2
+    lower, cap = limits(grid, bound)
+    if cap is None:
+        raise ValueError("No available night setpoint")
     if not _number(wall):
         level = ""
-    elif heat_level(wall) <= cap:
-        level = f" (now {heat_level(wall)} C)"
+    elif heat_level(wall, grid) <= cap:
+        level = f" (now {heat_level(wall, grid)} C)"
     else:
-        level = (f" (now {heat_level(wall)} C, above the {cap} C you may set: heating cannot be started "
+        level = (f" (now {heat_level(wall, grid)} C, above the {cap} C you may set: heating cannot be started "
                  "until wall_c falls)")
     reason_language = "Simplified Chinese" if language == "zh-Hans" else "English"
+    controls = "setpoint and fan mode" if fan_control else "setpoint"
     lines = [
         "You control a home heating thermostat during a scheduled window. Answer with the heat "
-        f"setpoint and fan mode for the next 30 minutes, and a reason in {reason_language} of at most "
+        f"{controls} for the next 30 minutes, and a reason in {reason_language} of at most "
         "40 characters.",
         "The thermostat controls heating using its own wall reading. "
         "The bedroom may warm and cool at a different rate. "
@@ -342,13 +363,13 @@ def prompt(inputs, history, erv=False, prefs=DEFAULTS, *, language="zh-Hans"):
         "and then runs until wall_c reaches the setpoint. A setpoint less than that above wall_c starts "
         "nothing, and the bedroom only gets warm air while heating runs: between cycles it cools "
         "steadily. So to heat now the setpoint must be at least wall_c plus "
-        f"{DEADBAND:g} C, rounded up to 0.5"
+        f"{DEADBAND:g} C, rounded up to the next {grid.step:g} C step"
         + level + "; to stop heating it must be at or below wall_c. Allow for thermal lag.",
         "The gap between wall_c and bedroom_c varies. Use the recent measurements to estimate it.",
-        "Levers: the setpoint is the main lever. At low or medium the fan keeps blowing between heating "
+        ("Levers: the setpoint is the main lever. At low or medium the fan keeps blowing between heating "
         "cycles, while at auto it stops with the heat. Auto is fine while the bedroom holds. Change "
-        "one thing at a time and judge a fan change from the subsequent bedroom readings. "
-        "A steady bedroom within its band, a cold forecast alone "
+        "one thing at a time and judge a fan change from the subsequent bedroom readings. " if fan_control else "Use only the heat setpoint. ")
+        + "A steady bedroom within its band, a cold forecast alone "
         "or a single dip is insufficient reason to raise the setpoint early.",
         f"Local rules applied after your answer: when the bedroom is at or above {prefs.sleep_high} C the "
         "setpoint is lowered to wall_c so that heating stops until the bedroom has cooled. In the "
@@ -356,11 +377,11 @@ def prompt(inputs, history, erv=False, prefs=DEFAULTS, *, language="zh-Hans"):
         f"and the bedroom is only forced to heat below {prefs.evening_cold:g} C. In the bedroom phase the setpoint is raised to "
         f"the heating value above whenever the bedroom is below {prefs.sleep_low} C, unless living_c is at or "
         f"above {prefs.bedroom_limit} C. The setpoint is never raised when wall_c is above {WALL_LIMIT} C.",
-        f"Limits: setpoint {LOW_MIN}-{LOW_MAX} C in 0.5 steps, never above the upper bound given below. "
-        "You may move 0.5 C from the current setpoint, go straight up to the heating value above, or "
-        "go straight down to wall_c rounded down to 0.5, which stops the heat. "
-        "Fan options are listed in the answer schema; high is not allowed. Returning the current "
-        "setpoint and fan means no change.",
+        f"Limits: setpoint {lower}-{cap} C in {grid.step:g} steps, never above the upper bound given below. "
+        f"You may move {grid.step:g} C from the current setpoint, go straight up to the heating value above, or "
+        f"go straight down to wall_c rounded down to {grid.step:g} C steps, which stops the heat. "
+        + ("Use a listed fan option because high is not allowed. " if fan_control else "")
+        + f"Returning the current {controls} means no change.",
         *([
             "Fresh air: erv is the energy-recovery ventilator. It brings in outdoor air through a heat "
             "exchanger, so it costs some heat and it keeps the air from getting stale. Its effect on the "
@@ -381,7 +402,7 @@ def prompt(inputs, history, erv=False, prefs=DEFAULTS, *, language="zh-Hans"):
     if living_rising(inputs, history, prefs):
         lines.append("The living room is rising toward its limit and the bedroom is in band. "
                      "Avoid starting another heating cycle early. Allow for residual warmth.")
-    option = early_heat_option(inputs, history, prefs)
+    option = early_heat_option(inputs, history, prefs, grid=grid)
     if option is not None:
         lines.append(f"early_heat_option_c={option:g}. The bedroom has fallen twice. If it is likely to fall "
                      f"below {prefs.sleep_low:g} C by the next decision, weigh the outdoor trend, overnight low and "
@@ -399,7 +420,7 @@ def snapshot(now, local, *, room, room_at, wall, low, high, fan, living, living_
         return None
     inputs = {
         "local_time": local.strftime("%H:%M"), "minutes_to_wake": minutes_to_wake(local, prefs),
-        "bedroom_c": room, "wall_c": wall if _number(wall) else None,
+        "bedroom_c": room, "wall_c": wall if _number(wall) and 5 <= wall <= 40 else None,
         "heat_setpoint_c": low, "upper_bound_c": high, "fan": fan,
         "outside_c": outside if _number(outside) else None, "occupancy": presence,
         "priority": "living_room" if living_first(local, prefs) else "bedroom",
@@ -494,7 +515,9 @@ class NightLog:
         if proposal is None:
             attrs["夜间调控"] = "未取得 · " + (last["error"] or "无可用回答")
         elif last["differs"]:
-            text = f"制热设定 {proposal['setpoint']}°C · 风档 {proposal['fan']}"
+            text = f"制热设定 {proposal['setpoint']}°C"
+            if proposal["fan"] is not None:
+                text += f" · 风档 {proposal['fan']}"
             if "erv" in proposal:
                 text += " · 新风 " + ("开" if proposal["erv"] == "on" else "关")
             attrs["夜间调控"] = text if last.get("applied") else f"未调整（{last.get('why') or '仅记录'}）· 建议 {text}"

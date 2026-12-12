@@ -5,8 +5,9 @@ from homeassistant.helpers import selector
 from homeassistant.helpers.storage import Store
 
 from .config import vol
-from .policy import PREHEAT_CAP, TARGET, complete_range, setpoint, supports_targets
+from .policy import PREHEAT_CAP, TARGET, setpoint, supports_targets
 from .preferences import DAYS, PRIORITIES, RANGES, Preferences
+from .thermostat import Grid, detect
 from .settings import DOMAIN, bindings, check_store, legacy_ready, pending
 
 DOMAINS = {"thermostat": "climate", "bedroom_sensor": "sensor", "living_sensor": "sensor",
@@ -48,8 +49,9 @@ def validate(hass, data, previous=None):
                 errors[key] = "temperature"
         elif domain == "climate":
             attrs = state.attributes
-            if ((state.state != "heat" and "heat" not in attrs.get("hvac_modes", []))
-                    or not complete_range(attrs) or setpoint(attrs.get("current_temperature")) is None):
+            wall = setpoint(attrs.get("current_temperature"))
+            if ((state.state != "heat" and "heat" not in (attrs.get("hvac_modes") or ()))
+                    or not detect(attrs) or wall is None or not 5 <= wall <= 40):
                 errors[key] = "range"
     if "humidifier" in data and "weather" not in data:
         errors["humidifier"] = "needs_weather"
@@ -58,6 +60,28 @@ def validate(hass, data, previous=None):
     if data.get("preheat_cap") not in (24, 24.5, 25, 25.5):
         errors["preheat_cap"] = "invalid_cap"
     return errors
+
+
+def target_ranges(grid, ceiling=PREHEAT_CAP):
+    """Align each selector to the device origin, including fractional minimums."""
+    ranges = {}
+    for key in ("away", "home"):
+        low, high, _ = RANGES[key]
+        if key == "home":
+            high = min(high, ceiling)
+        first = grid.fit(low, low, high, up=True)
+        last = grid.fit(high, low, high, up=False)
+        if first is None or last is None:
+            return None
+        ranges[key] = (first, last, grid.step)
+    return ranges if ranges["away"][0] < ranges["home"][1] else None
+
+
+def number_fields(ranges):
+    return {vol.Required(key): selector.NumberSelector({
+        "min": low, "max": high, "step": step, "mode": "box",
+        "unit_of_measurement": "min" if key == "manual_minutes" else "°C",
+    }) for key, (low, high, step) in ranges.items()}
 
 
 class BedroomHeatFlow(ConfigFlow, domain=DOMAIN):
@@ -78,22 +102,66 @@ class BedroomHeatFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reconfigure(self, user_input=None):
         return await self._form(user_input, self._get_reconfigure_entry())
 
-    async def _form(self, data, entry):
+    async def async_step_targets(self, user_input=None):
+        data, entry, kind, grid, original = self._pending_targets
+        if user_input is not None:
+            return await self._form(data, entry, user_input)
+        return self._targets(data, entry, kind, grid, original)
+
+    def _targets(self, data, entry, kind, grid, prefs, error=None):
+        self._pending_targets = data, entry, kind, grid, prefs
+        ranges = target_ranges(grid, data["preheat_cap"])
+        away = grid.fit(prefs.away, *ranges["away"][:2], up=True)
+        home = grid.fit(prefs.home, *ranges["home"][:2], up=False)
+        if away >= home:
+            away, home = ranges["away"][0], ranges["home"][1]
+        return self.async_show_form(
+            step_id="targets",
+            data_schema=self.add_suggested_values_to_schema(vol.Schema(number_fields(ranges)),
+                                                            {"away": away, "home": home}),
+            errors={"base": error} if error else {},
+        )
+
+    async def _form(self, data, entry, targets=None):
         errors = {}
         if data is not None:
             data = {k: v for k, v in data.items() if v is not None and v != ""}
             if entry:
                 data["reuse_helpers"] = entry.data.get("reuse_helpers", False)
+            saved = await Store(self.hass, 1, "bedroom_heat.trip").async_load() or {}
             errors = validate(self.hass, data, entry.data if entry else None)
-            if entry and not errors:
-                prefs = Preferences.parse(entry.options.get("preferences", {}))
-                attrs = self.hass.states.get(data["thermostat"]).attributes
-                if data["preheat_cap"] < prefs.home:
-                    errors["preheat_cap"] = "below_home"
-                if not supports_targets(attrs, prefs.away, prefs.home):
-                    errors["thermostat"] = "device_limits"
+            options = dict(entry.options) if entry else {}
             if not errors:
-                saved = await Store(self.hass, 1, "bedroom_heat.trip").async_load() or {}
+                prefs = Preferences.parse(options.get("preferences", {}), device_targets=True)
+                attrs = self.hass.states.get(data["thermostat"]).attributes
+                kind, grid = detect(attrs), Grid.from_attrs(attrs)
+                if kind == "single":
+                    data["thermostat_type"] = kind
+                else:
+                    data.pop("thermostat_type", None)
+                if targets is not None and (kind, grid, prefs) != self._pending_targets[2:]:
+                    errors["thermostat"] = "device_limits"
+                elif data["preheat_cap"] < prefs.home:
+                    errors["preheat_cap"] = "below_home"
+                elif not target_ranges(grid, data["preheat_cap"]):
+                    errors["thermostat"] = "device_limits"
+                elif targets is not None:
+                    try:
+                        selected = Preferences.parse({**prefs.as_dict(), **targets},
+                                                     preheat_cap=data["preheat_cap"], device_targets=True)
+                    except ValueError:
+                        return self._targets(data, entry, kind, grid, prefs, "invalid_targets")
+                    if not grid.accepts(selected.away) or not grid.accepts(selected.home):
+                        return self._targets(data, entry, kind, grid, prefs, "invalid_targets")
+                    options["preferences"] = selected.as_dict()
+                elif not grid.accepts(prefs.away) or not grid.accepts(prefs.home):
+                    # Do not silently move saved values outside a replacement device's range.
+                    bounds = {"min_temp": grid.minimum, "max_temp": grid.maximum}
+                    if entry and not supports_targets(bounds, prefs.away, prefs.home):
+                        errors["thermostat"] = "device_limits"
+                    else:
+                        return self._targets(data, entry, kind, grid, prefs)
+            if not errors:
                 runtime = getattr(entry, "runtime_data", None)
                 status = runtime.status if runtime else None
                 if entry and (not status or not status.can_reconfigure() or pending(saved)):
@@ -107,7 +175,6 @@ class BedroomHeatFlow(ConfigFlow, domain=DOMAIN):
                 elif entry:
                     if bindings(data) != bindings(entry.data):
                         data["replace_bindings"] = bindings(entry.data)
-                    options = dict(entry.options)
                     if data.get("humidifier") != entry.data.get("humidifier"):
                         options.pop("humidifier_control", None)  # A new or removed humidifier starts off.
                     return self.async_update_reload_and_abort(entry, data=data, options=options)
@@ -115,7 +182,7 @@ class BedroomHeatFlow(ConfigFlow, domain=DOMAIN):
                     if self.hass.data.get(DOMAIN) == "yaml":
                         return self.async_abort(reason="yaml_active")
                     self._abort_if_unique_id_configured()
-                    return self.async_create_entry(title="Bedroom Heat", data=data)
+                    return self.async_create_entry(title="Bedroom Heat", data=data, options=options)
         suggested = data if data is not None else (entry.data if entry else {})
         return self.async_show_form(
             step_id="reconfigure" if entry else "user",
@@ -143,7 +210,7 @@ class HouseholdOptions(OptionsFlowWithReload):
         if user_input is None:
             entry = self.config_entry
             self._original = entry.options.get("preferences", {})
-            self._draft = Preferences.parse(self._original).as_dict()
+            self._draft = Preferences.parse(self._original, device_targets=True).as_dict()
             self._devices = entry.data
         values = {day: value + ":00" for day, value in self._draft["returns"].items()}
         error = None
@@ -166,7 +233,7 @@ class HouseholdOptions(OptionsFlowWithReload):
         if user_input is not None:
             values.update(user_input)
             try:
-                self._draft = Preferences.parse({**self._draft, **values}).as_dict()
+                self._draft = Preferences.parse({**self._draft, **values}, device_targets=True).as_dict()
             except ValueError as exc:
                 error = str(exc)
             else:
@@ -184,7 +251,8 @@ class HouseholdOptions(OptionsFlowWithReload):
         if user_input is not None:
             values.update(user_input)
             try:
-                prefs = Preferences.parse({**self._draft, **values}, preheat_cap=entry.data["preheat_cap"])
+                prefs = Preferences.parse({**self._draft, **values}, preheat_cap=entry.data["preheat_cap"],
+                                          device_targets=True)
             except ValueError as exc:
                 error = str(exc)
             else:
@@ -196,13 +264,19 @@ class HouseholdOptions(OptionsFlowWithReload):
                     return self.async_abort(reason="changed")
                 if not status or not status.can_reconfigure() or pending(saved):
                     error = "busy"
-                elif unit and not supports_targets(unit.attributes, prefs.away, prefs.home):
+                elif (not unit or unit.state in ("unknown", "unavailable")
+                      or self.hass.config.units.temperature_unit != "°C"
+                      or detect(unit.attributes) != entry.data.get("thermostat_type", "range")
+                      or not (grid := Grid.from_attrs(unit.attributes))
+                      or not grid.accepts(prefs.away) or not grid.accepts(prefs.home)):
                     error = "device_limits"
                 else:
                     # Preserve controls changed on the device page while the form was open.
                     return self.async_create_entry(title="", data={**entry.options, "preferences": prefs.as_dict()})
-        fields = {vol.Required(key): selector.NumberSelector({
-            "min": low, "max": high, "step": step, "mode": "box",
-            "unit_of_measurement": "min" if key == "manual_minutes" else "°C",
-        }) for key, (low, high, step) in RANGES.items()}
+        if user_input is None:
+            # Keep this form stable across retries. The live device is checked above at save.
+            unit = self.hass.states.get(entry.data["thermostat"])
+            grid = Grid.from_attrs(unit.attributes) if unit else None
+            self._ranges = target_ranges(grid) if grid else None
+        fields = number_fields({**RANGES, **(self._ranges or {})})
         return self._form("comfort", fields, values, error)

@@ -58,7 +58,11 @@ def platform_groups(config):
 
 
 def bindings(config):
-    return {key: config.get(key) for key in ("thermostat", "bedroom_sensor", "erv_switch")}
+    mapped = {key: config.get(key) for key in ("thermostat", "bedroom_sensor", "erv_switch")}
+    # The original shape implicitly means a range thermostat.
+    if config.get("thermostat_type", "range") != "range":
+        mapped["thermostat_type"] = config["thermostat_type"]
+    return mapped
 
 
 def pending(data):

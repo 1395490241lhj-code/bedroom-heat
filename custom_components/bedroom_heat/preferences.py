@@ -52,7 +52,7 @@ class Preferences:
     manual_minutes: int = 30
 
     @classmethod
-    def parse(cls, data, *, preheat_cap=25.5):
+    def parse(cls, data, *, preheat_cap=25.5, device_targets=False):
         if not isinstance(data, Mapping) or set(data) - cls.__dataclass_fields__.keys():
             raise ValueError("invalid_preferences")
         values = dict(data)
@@ -67,8 +67,13 @@ class Preferences:
         for key, (low, high, step) in RANGES.items():
             if key in values:
                 v = values[key]
-                if (type(v) not in (float, int) or not low <= v <= high
-                        or not float(v * 10).is_integer() or int(v * 10) % round(step * 10)):
+                if type(v) not in (float, int) or not low <= v <= high:
+                    raise ValueError("invalid_number")
+                if device_targets and key in ("away", "home"):
+                    # Device alignment is checked against live attributes at save and dispatch.
+                    if v != round(v, 8):
+                        raise ValueError("invalid_number")
+                elif not float(v * 10).is_integer() or int(v * 10) % round(step * 10):
                     raise ValueError("invalid_number")
                 values[key] = int(v) if key == "manual_minutes" else float(v)
         result = cls(**values)

@@ -66,6 +66,8 @@ HEATING_STATES = {
 
 ATTRIBUTES = {
     "版本": "version",
+    "恒温器设定方式": "thermostat_type",
+    "温度步长_°C": "target_step_c",
     "状态更新时间": "updated_at",
     "已学习行程数": "learned_trips",
     "分档提前量修正_分钟": "lead_corrections",
@@ -124,6 +126,7 @@ LAST_RUN = {
 }
 
 VALUES = {
+    "thermostat_type": {"上下限": "range", "单设定": "single"},
     "presence": {
         "有人在家": "home",
         "全家离家": "away",
@@ -257,7 +260,8 @@ def _night(row, out):
     if row.get("differs"):
         out["night_action"] = "applied" if row.get("applied") else "suggested"
         out["night_setpoint_c"] = proposal["setpoint"]
-        out["night_fan"] = proposal["fan"]
+        if proposal["fan"] is not None:
+            out["night_fan"] = proposal["fan"]
         if "erv" in proposal:
             out["night_erv"] = proposal["erv"]
         if not row.get("applied"):

@@ -2,9 +2,9 @@
 
 [简体中文指南](../README.md) · [English guide](../README.en.md)
 
-`1.16.0b2` 是未发布候选版。新建图形配置默认开启「使用可翻译的实体状态」。升级旧条目或保留纯 YAML 配置时，原始值默认不变。已发布的 `1.15.0b2` 使用旧值。
+`1.16.0b3` 是未发布候选版。新建图形配置默认开启「使用可翻译的实体状态」。升级旧条目或保留纯 YAML 配置时，原始值默认不变。已发布的 `1.15.0b2` 使用旧值。
 
-The unpublished `1.16.0b2` candidate enables **Translate entity states** for new UI entries. Existing entries and pure YAML installations keep legacy values on upgrade. The published `1.15.0b2` uses legacy values.
+The unpublished `1.16.0b3` candidate enables **Translate entity states** for new UI entries. Existing entries and pure YAML installations keep legacy values on upgrade. The published `1.15.0b2` uses legacy values.
 
 ## 先检查实际值 · Check the raw state first
 

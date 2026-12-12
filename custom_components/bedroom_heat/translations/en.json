@@ -16,7 +16,7 @@
           "localized_entities": "Translate entity states"
         },
         "data_description": {
-          "thermostat": "Heating requires a current temperature and both target bounds.",
+          "thermostat": "Choose a heating thermostat reporting its current temperature and either one setpoint or both bounds in °C.",
           "living_sensor": "Without this reading the controller cannot detect an overheated living room.",
           "erv_switch": "Only select ventilation equipment that this controller may switch on and off.",
           "humidifier": "Optional. Select a weather entity as well. The humidity cap starts off and can be tested in Record only mode.",
@@ -41,7 +41,7 @@
           "localized_entities": "Translate entity states"
         },
         "data_description": {
-          "thermostat": "Heating requires a current temperature and both target bounds.",
+          "thermostat": "Choose a heating thermostat reporting its current temperature and either one setpoint or both bounds in °C.",
           "living_sensor": "Without this reading the controller cannot detect an overheated living room.",
           "erv_switch": "Only select ventilation equipment that this controller may switch on and off.",
           "humidifier": "Optional. Select a weather entity as well. The humidity cap starts off and can be tested in Record only mode.",
@@ -50,13 +50,21 @@
           "bedroom_sensor": "Use a separate Celsius sensor that reports at least every 10 minutes.",
           "weather": "Optional for heating. Humidity control requires outdoor temperature from a weather entity."
         }
+      },
+      "targets": {
+        "title": "Confirm thermostat setpoints",
+        "description": "The thermostat cannot use the previous or default setpoints. Review both values before saving. Control stays paused.",
+        "data": {
+          "away": "Away setpoint",
+          "home": "Return setpoint"
+        }
       }
     },
     "error": {
       "metric": "Set Home Assistant to Celsius.",
       "unavailable": "Select an available entity of the indicated type.",
       "temperature": "Choose a temperature sensor reporting 5 to 40 °C in Celsius.",
-      "range": "Check heating support, current temperature and both target bounds.",
+      "range": "Check heating support, the current temperature, the setpoint or both bounds, and the device step in °C.",
       "duplicate": "Choose a different sensor for the living room.",
       "invalid_cap": "Select 24 to 25.5 °C in 0.5 °C steps.",
       "busy": "Finish pending operations in the original installation, then pause control and select local only.",
@@ -64,7 +72,8 @@
       "mapping_conflict": "Use the original devices to migrate. Change them later using Reconfigure.",
       "needs_weather": "Select a weather entity to use the humidifier.",
       "below_home": "Choose a ceiling at least as high as your return setpoint, or lower the return setpoint under Configure first.",
-      "device_limits": "The away or home setpoint does not match the thermostat range or step. Check the device limits and setpoints."
+      "device_limits": "The away or home setpoint does not match the thermostat range or step. Check the device limits and setpoints.",
+      "invalid_targets": "Choose supported values. Away must be below Return, and Return must not exceed the preheat ceiling."
     },
     "abort": {
       "yaml_active": "The YAML controller is active. Keep it or follow the migration guide to remove only the sensor platform and restart.",
@@ -617,6 +626,16 @@
           },
           "advice": {
             "name": "Advice details"
+          },
+          "thermostat_type": {
+            "name": "Thermostat setpoint type",
+            "state": {
+              "range": "Lower and upper bounds",
+              "single": "Single setpoint"
+            }
+          },
+          "target_step_c": {
+            "name": "Setpoint step (°C)"
           }
         }
       },

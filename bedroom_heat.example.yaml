@@ -26,6 +26,9 @@ sensor:
 
     # Replace the two required IDs. Use distinct temperature sensors in °C.
     thermostat: climate.example_heating
+    # From 1.16.0b3 only. For a single temperature setpoint, uncomment the next line.
+    # The default is range. Check away and home against your thermostat's step.
+    # thermostat_type: single
     bedroom_sensor: sensor.example_bedroom_temperature
     # Delete unused options. An omitted switch is never controlled.
     living_sensor: sensor.example_living_temperature

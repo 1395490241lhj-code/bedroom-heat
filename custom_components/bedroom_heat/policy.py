@@ -13,6 +13,8 @@ LEARNING_BANDS = ("30", "60", "75")
 
 
 def setpoint(value):
+    if type(value) is int and value.bit_length() > 1023:
+        return None
     return value if type(value) in (int, float) and isfinite(value) else None
 
 

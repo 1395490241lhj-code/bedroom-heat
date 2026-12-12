@@ -13,7 +13,7 @@ FILES = (
     "__init__.py", "boost.py", "button.py", "cold_policy.py", "config.py", "config_flow.py",
     "controls.py", "datetime.py", "humidifier_control.py", "humidifier_core.py", "humidity_policy.py",
     "night.py", "number.py", "observations.py", "policy.py", "preferences.py", "presence.py", "presentation.py",
-    "records.py", "select.py", "sensor.py", "settings.py", "manifest.json", "strings.json",
+    "records.py", "select.py", "sensor.py", "settings.py", "thermostat.py", "manifest.json", "strings.json",
     "translations/en.json", "translations/zh-Hans.json", "brand/icon.png", "brand/icon@2x.png",
 )
 ASSET = "bedroom_heat.zip"

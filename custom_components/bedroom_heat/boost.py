@@ -3,6 +3,7 @@ from dataclasses import asdict, dataclass
 
 from .cold_policy import THRESHOLDS, ColdEvidence, temporary_target
 from .policy import AWAY, complete_range, setpoint
+from .thermostat import Grid
 
 RETRY_SECONDS = 120
 ROOM_LOST = 45 * 60
@@ -256,7 +257,10 @@ class ColdControl:
             if sensor._trip and sensor._trip.requested and not sensor._trip.acknowledged:
                 return False
             wall = unit.attributes.get("current_temperature")
-            target = temporary_target(low, wall, high, unit.attributes.get("max_temp"))
+            grid = Grid.from_attrs(unit.attributes)
+            if grid is None:
+                return False
+            target = temporary_target(low, wall, high, unit.attributes.get("max_temp"), grid=grid)
             if now - unit.last_reported.timestamp() > 2 * 3600:
                 return False
             if target is None or target < 24:

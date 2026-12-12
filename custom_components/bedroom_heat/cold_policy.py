@@ -98,7 +98,7 @@ class ColdEvidence:
                 and self._stamp - self._rearm_since >= WARM_MINUTES * 60)
 
 
-def temporary_target(original, wall, target_temp_high, max_temp=None) -> float | None:
+def temporary_target(original, wall, target_temp_high, max_temp=None, *, grid=None) -> float | None:
     """Return a higher heat setpoint, or None to skip an unsafe or redundant write.
 
     Supply the current lower setpoint, a valid wall reading in °C, and the
@@ -108,6 +108,9 @@ def temporary_target(original, wall, target_temp_high, max_temp=None) -> float |
         return None
     if max_temp is not None and (not _number(max_temp) or target_temp_high > max_temp):
         return None  # The unchanged upper setpoint must itself be legal.
+    if grid is not None:
+        target = grid.fit(wall + 1, 24, min(CAP, target_temp_high), up=True)
+        return target if target is not None and target > original and grid.accepts(original) else None
     requested = max(24.0, ceil((wall + 1) * 2) / 2)
     target = min(requested, CAP, target_temp_high)
     return target if target > original else None
