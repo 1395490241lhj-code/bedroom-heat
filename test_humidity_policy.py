@@ -1,0 +1,49 @@
+"""Standalone offline checks: python3 -B -m unittest test_humidity_policy."""
+import unittest
+
+from custom_components.bedroom_heat.humidity_policy import Cap, capped_target, cold_cap, dew_limit, next_cap
+
+OLD, LOW_E = "老式双层", "Low-E"
+TEMPS = (5, 0, -5, -10, -15, -20, -25, -30, -35)
+H = 3600
+
+
+class ColdCapTests(unittest.TestCase):
+    def test_limits_and_caps_match_the_design_table(self):
+        self.assertEqual([round(dew_limit(t, OLD)) for t in TEMPS], [69, 62, 55, 49, 44, 39, 34, 30, 27])
+        self.assertEqual([cold_cap(t, OLD) for t in TEMPS], [60, 55, 50, 40, 35, 30, 25, 25, 20])
+        self.assertEqual([round(dew_limit(t, LOW_E)) for t in TEMPS], [81, 76, 71, 67, 63, 59, 55, 52, 48])
+        self.assertEqual([cold_cap(t, LOW_E) for t in TEMPS], [75, 70, 65, 60, 55, 50, 50, 45, 40])
+
+    def test_correction_is_bounded_and_the_cap_never_negative(self):
+        self.assertEqual([cold_cap(-5, OLD, c) for c in (5, 9, -20, -30)], [55, 55, 30, 30])
+        self.assertEqual(cold_cap(-40, OLD, -20), 0)
+        self.assertEqual(cold_cap(-5, "unknown"), cold_cap(-5, OLD))
+
+    def test_first_reading_is_used_as_is_and_cooling_lowers_at_once(self):
+        state, cap, why = next_cap(None, 0.0, 100, 100, OLD, 0)
+        self.assertEqual((state, cap, why), (Cap(55, 100), 55, "fresh"))
+        self.assertEqual(next_cap(state, -2.0, 200, 200, OLD, 0)[:2], (Cap(50, 200), 50))
+
+    def test_warming_needs_one_more_degree(self):
+        self.assertEqual(next_cap(Cap(50, 0), -1.0, 100, 100, OLD, 0)[1], 50)
+        self.assertEqual(next_cap(Cap(50, 0), 0.0, 100, 100, OLD, 0)[1], 55)
+
+    def test_missing_or_stale_weather(self):
+        last = Cap(55, 0)
+        self.assertEqual(next_cap(last, -30.0, -1, 2 * H, OLD, 0), (last, 55, "kept"))   # 2 h + 1 s old
+        self.assertEqual(next_cap(last, None, None, 12 * H, OLD, 0), (last, 55, "kept"))
+        self.assertEqual(next_cap(last, None, None, 12 * H + 1, OLD, 0), (last, 45, "fallback"))
+        self.assertEqual(next_cap(Cap(40, 0), None, None, 13 * H, OLD, 0)[1:], (40, "fallback"))
+        for outside, reported in ((float("nan"), 0), (True, 0), (0.0, 10)):   # 10 is in the future
+            self.assertEqual(next_cap(None, outside, reported, 0, OLD, 0), (None, 45, "missing"))
+        self.assertEqual(next_cap(None, 0.0, 0, 2 * H, OLD, 0)[2], "fresh")
+
+    def test_target_never_rises_above_the_owner_and_stays_in_device_range(self):
+        self.assertEqual(capped_target(55, 50, 1, 70), 50)
+        self.assertEqual(capped_target(40, 55, 1, 70), 40)
+        self.assertEqual(capped_target(55, 20, 30, 70), 30)
+
+
+if __name__ == "__main__":
+    unittest.main()
