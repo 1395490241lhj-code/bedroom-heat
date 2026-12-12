@@ -8,7 +8,7 @@ from .config import vol
 from .learning import MODES
 from .policy import PREHEAT_CAP, TARGET, setpoint, supports_targets
 from .preferences import DAYS, PRIORITIES, RANGES, Preferences
-from .thermostat import Grid, detect
+from .thermostat import Grid, detect, device_attributes
 from .settings import DOMAIN, bindings, check_store, legacy_ready, pending
 
 DOMAINS = {"thermostat": "climate", "bedroom_sensor": "sensor", "living_sensor": "sensor",
@@ -49,7 +49,7 @@ def validate(hass, data, previous=None):
             if not valid or state.attributes.get("unit_of_measurement") != "°C":
                 errors[key] = "temperature"
         elif domain == "climate":
-            attrs = state.attributes
+            attrs = device_attributes(hass, state)
             wall = setpoint(attrs.get("current_temperature"))
             if ((state.state != "heat" and "heat" not in (attrs.get("hvac_modes") or ()))
                     or not detect(attrs) or wall is None or not 5 <= wall <= 40):
@@ -134,7 +134,7 @@ class BedroomHeatFlow(ConfigFlow, domain=DOMAIN):
             options = dict(entry.options) if entry else {}
             if not errors:
                 prefs = Preferences.parse(options.get("preferences", {}), device_targets=True)
-                attrs = self.hass.states.get(data["thermostat"]).attributes
+                attrs = device_attributes(self.hass, self.hass.states.get(data["thermostat"]))
                 kind, grid = detect(attrs), Grid.from_attrs(attrs)
                 if kind == "single":
                     data["thermostat_type"] = kind
@@ -266,6 +266,7 @@ class HouseholdOptions(OptionsFlowWithReload):
                 runtime = getattr(entry, "runtime_data", None)
                 status = runtime.status if runtime else None
                 unit = self.hass.states.get(entry.data["thermostat"])
+                attrs = device_attributes(self.hass, unit) if unit else {}
                 current = (entry.options.get("learning_mode", "standard"), entry.options.get("learning_generation", 0))
                 if (entry.options.get("preferences", {}) != self._original or entry.data != self._devices
                         or current != self._learning):
@@ -274,8 +275,8 @@ class HouseholdOptions(OptionsFlowWithReload):
                     error = "busy"
                 elif (not unit or unit.state in ("unknown", "unavailable")
                       or self.hass.config.units.temperature_unit != "°C"
-                      or detect(unit.attributes) != entry.data.get("thermostat_type", "range")
-                      or not (grid := Grid.from_attrs(unit.attributes))
+                      or detect(attrs) != entry.data.get("thermostat_type", "range")
+                      or not (grid := Grid.from_attrs(attrs))
                       or not grid.accepts(prefs.away) or not grid.accepts(prefs.home)):
                     error = "device_limits"
                 else:
@@ -287,7 +288,7 @@ class HouseholdOptions(OptionsFlowWithReload):
         if user_input is None:
             # Keep this form stable across retries. The live device is checked above at save.
             unit = self.hass.states.get(entry.data["thermostat"])
-            grid = Grid.from_attrs(unit.attributes) if unit else None
+            grid = Grid.from_attrs(device_attributes(self.hass, unit)) if unit else None
             self._ranges = target_ranges(grid) if grid else None
         fields = number_fields({**RANGES, **(self._ranges or {})})
         fields[vol.Optional("learning_mode")] = selector.SelectSelector({

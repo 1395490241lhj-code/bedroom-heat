@@ -56,6 +56,8 @@ python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 
 运行 `python3 -B -m unittest test_localization test_release` 检查两种语言的状态码、属性、选择器、设备恢复信息和表单占位符。修改温控或加湿器状态时，同步检查 [中英文取值](automation.md)、[状态转换](../custom_components/bedroom_heat/presentation.py) 和两份语言文件。英文文件必须与 `strings.json` 逐字节相同。
 
+`config` 组的 `native_precision` 用模拟的原生 `ClimateEntity` 和 HA 自带的温控服务，核对设备步长与回读精度不同时的可选温度、离家及到家回读，并验证手动温度被取整时的让出。另一个用例 `fine_grid` 检查直接提供精确状态的设备仍可用 0.25°C。
+
 在隔离的 HA 中运行 `config` 组可验证控件默认值、系统语言更改、状态回读、重配时的控制权检查、YAML 混合迁移及自定义 ID。该组模拟不含显示选项的旧条目。验证跨版本升级时，另用原版安装包创建带行程的合成实例，保留该实例的配置与存储，替换完整组件目录后启动候选版，核对行程、学习次数、ID 与设备调用次数。不要将真实家庭配置复制到测试目录。
 
 ## 升温学习验收

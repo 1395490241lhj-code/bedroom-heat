@@ -420,10 +420,10 @@ class HeatingStatus(SensorEntity):
         units = getattr(getattr(self.hass, "config", None), "units", None)
         if units is not None and units.temperature_unit != "°C":
             return None
-        return climate.reading(self.hass.states.get(self._thermostat), self._thermostat_type)
+        return climate.reading(self.hass.states.get(self._thermostat), self._thermostat_type, hass=self.hass)
 
     def _reports(self, event):
-        return tuple(climate.reading(event.data.get(key), self._thermostat_type)
+        return tuple(climate.reading(event.data.get(key), self._thermostat_type, hass=self.hass)
                      for key in ("old_state", "new_state"))
 
     def _automatic_heat(self):

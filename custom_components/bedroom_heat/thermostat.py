@@ -1,5 +1,6 @@
 """Celsius thermostat capabilities. Only this module maps a setpoint to HA service fields."""
 from dataclasses import dataclass
+from fractions import Fraction
 from math import ceil, floor, isfinite
 
 from .policy import complete_range, setpoint, supports_targets
@@ -34,6 +35,23 @@ class Grid:
     def accepts(self, value):
         return supports_targets({"min_temp": self.minimum, "max_temp": self.maximum,
                                  "target_temp_step": self.step}, value)
+
+    def readable(self, precision):
+        """Intersect device steps with HA's zero-based reporting increments."""
+        unit = Fraction(str(precision))
+        origin = Fraction(str(self.minimum or 0)) / unit
+        step = Fraction(str(self.step)) / unit
+        # In reporting units, step is a/b in lowest terms. The first readable
+        # point solves b*origin + n*a == 0 (mod b), then repeats every b steps.
+        a, b = step.numerator, step.denominator
+        offset = origin * b
+        if offset.denominator != 1:
+            return None
+        n = (-offset.numerator * pow(a, -1, b)) % b
+        first = float((origin + n * step) * unit) if self.minimum is not None else None
+        if first is not None and self.maximum is not None and first > self.maximum:
+            return None
+        return Grid(first, self.maximum, float(a * unit))
 
     def snap(self, value, *, up):
         """Round toward a heating threshold or a stop threshold before applying limits."""
@@ -77,6 +95,42 @@ def _celsius(attrs):
     return all(attrs.get(k) in (None, "°C") for k in ("temperature_unit", "unit_of_measurement"))
 
 
+def device_attributes(hass, state):
+    """Use the same writable and exactly reportable targets for forms and control."""
+    attrs = state.attributes
+    # ClimateEntity exposes precision on the entity, not in state attributes.
+    # State-only integrations and offline replays supply their own exact reports.
+    component = getattr(hass, "data", {}).get("climate")
+    get_entity = getattr(component, "get_entity", None)
+    entity = get_entity(state.entity_id) if get_entity else None
+    if entity is None or not _celsius(attrs):
+        return attrs
+    prefix = "native_" if hasattr(entity, "native_temperature_unit") else ""
+    unit = getattr(entity, prefix + "temperature_unit", None)
+    if unit != "°C":
+        return {**attrs, "temperature_unit": unit or "unknown", "target_temp_step": 0}
+    # HA rounds even min_temp/max_temp for display. Anchor steps at the actual
+    # minimum and mirror display_temp's tenths, halves and whole-degree cases.
+    precision = entity.precision
+    grid = Grid.from_attrs({**attrs, "min_temp": entity.min_temp, "max_temp": entity.max_temp})
+    usable = grid.readable(precision if precision in (0.1, 0.5) else 1) if grid else None
+    if not usable:
+        return {**attrs, "target_temp_step": 0}
+    result = {**attrs, "min_temp": usable.minimum, "max_temp": usable.maximum,
+              "target_temp_step": usable.step}
+    # A user's fine adjustment can round to the previously owned target. Retain
+    # off-grid values to disprove ownership, never to confirm a new write. Only
+    # consult current native values for the current report, not a queued old one.
+    states = getattr(hass, "states", None)
+    if states is not None and states.get(state.entity_id) is state:
+        for key, suffix in (("temperature", ""), ("target_temp_low", "_low"), ("target_temp_high", "_high")):
+            if setpoint(attrs.get(key)) is not None:
+                value = setpoint(getattr(entity, prefix + "target_temperature" + suffix, None))
+                if value is not None and not usable.accepts(value):
+                    result[key] = value
+    return result
+
+
 def detect(attrs):
     """Classify only a complete, live reading. Never infer single from a partial pair."""
     if not _celsius(attrs) or attrs.get("restored") or Grid.from_attrs(attrs) is None:
@@ -94,21 +148,23 @@ def detect(attrs):
 class _Reading:
     """A view of one HA report, retaining its timestamps, context and identity."""
 
-    def __init__(self, raw, attrs):
+    def __init__(self, raw, attrs, capabilities):
         self.raw = raw
         self.attributes = attrs
+        self.capabilities = capabilities
 
     def __getattr__(self, name):
         return getattr(self.raw, name)
 
 
-def reading(state, kind):
+def reading(state, kind, *, hass=None):
     """For single targets the internal upper bound is a limit, never a second setpoint."""
     if state is None:
         return None
-    attrs = state.attributes
+    attrs = device_attributes(hass, state)
     if kind == "range" and _celsius(attrs) and _feature(attrs, RANGE):
-        return state  # Preserve partial bounds: they can still disprove ownership.
+        # Preserve partial bounds: they can still disprove ownership.
+        return state if attrs is state.attributes else _Reading(state, attrs, attrs)
     values = dict(attrs)
     values.pop("target_temp_low", None)
     values.pop("target_temp_high", None)
@@ -120,7 +176,7 @@ def reading(state, kind):
     if kind == "single" and detect(attrs) == "single":
         # HA's default Celsius maximum. Every active control policy has its own tighter ceiling.
         values["target_temp_high"] = attrs.get("max_temp") if attrs.get("max_temp") is not None else 35.0
-    return _Reading(state, values)
+    return _Reading(state, values, attrs)
 
 
 def same_report(a, b):
@@ -133,7 +189,7 @@ def command(unit, kind, low, high):
         return None
     if unit.attributes["target_temp_high"] != high or setpoint(low) is None or low > high:
         return None
-    attrs = getattr(unit, "raw", unit).attributes
+    attrs = unit.capabilities if isinstance(unit, _Reading) else unit.attributes
     if detect(attrs) != kind:
         return None
     if not Grid.from_attrs(attrs).accepts(low):

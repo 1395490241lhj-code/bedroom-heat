@@ -15,6 +15,63 @@ PAIR = {"target_temp_low": 22, "target_temp_high": 29, "current_temperature": 23
 
 
 class DeviceTests(unittest.TestCase):
+    def test_native_reporting_precision_limits_both_interfaces_without_changing_the_report(self):
+        from custom_components.bedroom_heat.thermostat import command, reading, same_report
+
+        entity = SimpleNamespace(precision=0.1, min_temp=7, max_temp=30, native_temperature_unit="°C")
+        hass = SimpleNamespace(data={"climate": SimpleNamespace(get_entity=lambda key: entity)})
+        for kind, attrs in (("single", SINGLE), ("range", PAIR)):
+            with self.subTest(kind=kind):
+                raw = SimpleNamespace(attributes=attrs | {"target_temp_step": 0.25},
+                                      state="heat", entity_id="climate.fixture")
+                view = reading(raw, kind, hass=hass)
+                self.assertTrue(same_report(view, reading(raw, kind, hass=hass)))
+                self.assertEqual(raw.attributes["target_temp_step"], 0.25)
+                self.assertEqual(view.attributes["target_temp_step"], 0.5)
+                high = view.attributes["target_temp_high"]
+                self.assertIsNone(command(view, kind, 21.25, high))
+                self.assertIsNotNone(command(view, kind, 21.5, high))
+                entity.precision = 1
+                self.assertIsNone(command(reading(raw, kind, hass=hass), kind, 21.5, high))
+                entity.precision = 0.1
+                entity.native_temperature_unit = "°F"
+                self.assertIsNone(command(reading(raw, kind, hass=hass), kind, 22, high))
+                entity.native_temperature_unit = "°C"
+
+    def test_device_and_readback_grids_may_have_different_origins_or_no_intersection(self):
+        from custom_components.bedroom_heat.thermostat import Grid
+
+        for lower, step, precision, first, interval in (
+                (7, 0.25, 0.1, 7, 0.5), (7, 0.1, 0.1, 7, 0.1),
+                (7.25, 0.25, 0.1, 7.5, 0.5), (7.5, 0.5, 1, 8, 1),
+                (7, 0.3, 0.5, 7, 1.5), (7.1, 0.3, 0.5, 8, 1.5)):
+            with self.subTest(lower=lower, step=step, precision=precision):
+                grid = Grid(lower, 30, step).readable(precision)
+                self.assertEqual(grid, Grid(first, 30, interval))
+        self.assertIsNone(Grid(7.25, 30, 0.5).readable(0.1))
+        self.assertIsNone(Grid(7.5, 7.9, 0.5).readable(1))
+
+    def test_rounded_manual_values_cannot_be_overwritten_or_applied_to_an_older_event(self):
+        from custom_components.bedroom_heat.thermostat import command, reading
+
+        for kind, attrs, prop, key in (
+                ("single", SINGLE, "target_temperature", "target_temp_low"),
+                ("range", PAIR, "target_temperature_low", "target_temp_low"),
+                ("range", PAIR, "target_temperature_high", "target_temp_high")):
+            with self.subTest(prop=prop):
+                raw = SimpleNamespace(attributes=attrs | {"target_temp_step": 0.25},
+                                      state="heat", entity_id="climate.fixture")
+                old = SimpleNamespace(**vars(raw))
+                value = 29.25 if key == "target_temp_high" else 22.25
+                entity = SimpleNamespace(precision=1, min_temp=7, max_temp=30,
+                                         temperature_unit="°C", **{prop: value})
+                hass = SimpleNamespace(data={"climate": SimpleNamespace(get_entity=lambda _: entity)},
+                                       states={"climate.fixture": raw})
+                view = reading(raw, kind, hass=hass)
+                self.assertEqual(view.attributes[key], value)
+                self.assertIsNone(command(view, kind, 24, view.attributes.get("target_temp_high")))
+                self.assertNotEqual(reading(old, kind, hass=hass).attributes[key], value)
+
     def test_complete_readings_choose_one_interface_and_never_change_it_on_a_dropout(self):
         from custom_components.bedroom_heat.thermostat import detect, reading
 

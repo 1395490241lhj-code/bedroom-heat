@@ -52,6 +52,49 @@ def previous_runs(status):
     return records.completed
 
 
+async def add_native_thermostat(hass, calls):
+    """Exercise HA's own service dispatch and temperature rounding."""
+    from homeassistant.components.climate import ClimateEntity, ClimateEntityFeature, HVACMode
+    from homeassistant.const import UnitOfTemperature
+    from homeassistant.setup import async_setup_component
+
+    native = hasattr(ClimateEntity, "native_temperature_unit")
+
+    class Thermostat(ClimateEntity):
+        _attr_name = "Quarter degree"
+        _attr_should_poll = False
+        _attr_hvac_modes = [HVACMode.HEAT]
+        _attr_hvac_mode = HVACMode.HEAT
+        _attr_min_temp = 7.0
+        _attr_max_temp = 30.0
+        _attr_precision = 0.1
+        _attr_target_temperature_step = 0.25
+        _attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE
+        if native:
+            _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+            _attr_native_current_temperature = 23.0
+            _attr_native_target_temperature = 24.0
+        else:
+            _attr_temperature_unit = UnitOfTemperature.CELSIUS
+            _attr_current_temperature = 23.0
+            _attr_target_temperature = 24.0
+
+        async def async_set_temperature(self, **kwargs):
+            assert set(kwargs) - {"entity_id"} == {"temperature"}, set(kwargs)
+            calls.append(kwargs["temperature"])
+            if native:
+                self._attr_native_target_temperature = kwargs["temperature"]
+            else:
+                self._attr_target_temperature = kwargs["temperature"]
+            self.async_write_ha_state()
+
+    assert await async_setup_component(hass, "climate", {})
+    device = Thermostat()
+    await hass.data["climate"].async_add_entities([device])
+    await hass.async_block_till_done()
+    return device
+
+
 async def exercise(case):
     from homeassistant import bootstrap
     from homeassistant.config_entries import ConfigEntryState, SOURCE_RECONFIGURE, SOURCE_USER
@@ -70,6 +113,8 @@ async def exercise(case):
     try:
         for domain, action in (("climate", "set_temperature"), ("climate", "set_fan_mode"),
                                ("switch", "turn_on"), ("switch", "turn_off"), ("ai_task", "generate_data")):
+            if case == "native_precision" and domain == "climate":
+                continue
             hass.services.async_register(domain, action, command)
         await hass.async_start()
         await hass.async_block_till_done()
@@ -252,11 +297,17 @@ async def exercise(case):
                 saved = await store.async_load()
                 note = saved["observations"]["scheduled"]["conditions"]["adaptation"]
                 assert note["adjustment"] == -10 and not saved["trip"]["learn"]
-        elif case == "fine_grid":
+        elif case in ("fine_grid", "native_precision"):
             attrs = {"min_temp": 7, "max_temp": 30, "target_temp_step": 0.25, "current_temperature": 23.1,
                      "supported_features": 1, "temperature": 24}
-            hass.states.async_set("climate.fixture", "heat", attrs)
-            result = await submit(await start(), SETTINGS)
+            if case == "native_precision":
+                device = await add_native_thermostat(hass, calls)
+                unit = device.entity_id
+                assert hass.states.get(unit).attributes["target_temp_step"] == 0.25
+            else:
+                unit = "climate.fixture"
+                hass.states.async_set(unit, "heat", attrs)
+            result = await submit(await start(), SETTINGS | {"thermostat": unit})
             entry = result["result"]
             await loaded(entry)
             options = entries.options
@@ -265,19 +316,44 @@ async def exercise(case):
             f = await options.async_configure(f["flow_id"], {
                 "start": "17:00:00", "switch": "22:00:00", "wake": "08:00:00",
                 "first_priority": "living_room", "second_priority": "bedroom"})
-            for field, spec in f["data_schema"].schema.items():
-                if str(field) in ("away", "home"):
-                    assert spec.config["step"] == 0.25
+            step = 0.5 if case == "native_precision" else 0.25
+            steps = {str(k): spec.config["step"] for k, spec in f["data_schema"].schema.items()
+                     if str(k) in ("away", "home")}
+            assert steps == {"away": step, "home": step}, steps
             temps = {"away": 21.25, "home": 23.75, "sleep_low": 22, "sleep_high": 23,
                      "living_limit": 25, "bedroom_limit": 25.2, "manual_minutes": 30}
-            hass.states.async_set("climate.fixture", "heat", attrs | {"target_temp_step": 1})
+            if case == "fine_grid":
+                hass.states.async_set(unit, "heat", attrs | {"target_temp_step": 1})
             f = await options.async_configure(f["flow_id"], temps)
             assert f["errors"]["base"] == "device_limits" and not calls
-            hass.states.async_set("climate.fixture", "heat", attrs)
+            if case == "fine_grid":
+                hass.states.async_set(unit, "heat", attrs)
+            else:
+                temps.update(away=21.5, home=24)
             result = await options.async_configure(f["flow_id"], temps)
             assert result["type"] == "create_entry", result.get("errors")
             status = await loaded(entry)
-            assert status._prefs.home == 23.75 and status._prefs.away == 21.25 and not calls
+            assert status._prefs.home == temps["home"] and status._prefs.away == temps["away"] and not calls
+            if case == "native_precision":
+                assert status._unit().attributes["target_temp_step"] == 0.5
+                await status._write_range(21.25, 30)
+                assert not calls
+                eta = (dt_util.utcnow() + timedelta(hours=4)).replace(microsecond=0)
+                await invoke(status._eta, "set_value", datetime=eta.isoformat())
+                await invoke(status._mode, "select_option", option=status._automatic)
+                await invoke(status._departure, "press")
+                assert calls == [21.5] and status._trip and not status._setback
+                assert hass.states.get(unit).attributes["temperature"] == 21.5
+                await invoke(status._arrival, "press")
+                assert calls == [21.5, 24] and not status._trip and not status._setback
+                assert hass.states.get(unit).attributes["temperature"] == 24
+                # The user can set 24.25 on the device while HA still shows 24.
+                # A rounded match must not be taken as permission to overwrite it.
+                device._attr_precision = 1
+                await invoke(unit, "set_temperature", temperature=24.25)
+                assert hass.states.get(unit).attributes["temperature"] == 24
+                await status._write_range(21, 30)
+                assert calls == [21.5, 24, 24.25], calls
         elif case in ("localized", "localized_restart"):
             hass.states.async_set("weather.fixture", "cloudy", {"temperature": -10, "temperature_unit": "°C"})
             hass.states.async_set("humidifier.fixture", "on", HUMIDIFIER)
@@ -764,7 +840,7 @@ def run():
                   ("preferences_guards",), ("yaml_preferences",), ("localized", "localized_restart"),
                   ("localized_upgrade",), ("yaml", "migrate_localized"), ("yaml_localized",),
                   ("single", "single_restart"), ("grid_range",), ("fine_grid",), ("yaml_single",),
-                  ("learning", "learning_restart"), ("adaptive_start",)):
+                  ("native_precision",), ("learning", "learning_restart"), ("adaptive_start",)):
         with TemporaryDirectory(prefix="bedroom-ui-") as directory:
             dest = Path(directory)
             shutil.copytree(ROOT / "custom_components" / DOMAIN, dest / "custom_components" / DOMAIN)
