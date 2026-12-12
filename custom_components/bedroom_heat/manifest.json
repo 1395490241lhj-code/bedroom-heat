@@ -6,6 +6,9 @@
     "input_datetime",
     "input_select"
   ],
+  "categories": [
+    "climate.thermostats_heating"
+  ],
   "codeowners": [
     "@1395490241lhj-code"
   ],
