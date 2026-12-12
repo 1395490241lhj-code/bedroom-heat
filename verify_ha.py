@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tarfile
 
-from build_release import COMPONENT, FILES, verified_files
+from build_release import COMPONENT, FILES, check_source_archive, runtime_files, verified_files
 
 
 ROOT = Path(__file__).resolve().parent
@@ -28,11 +28,17 @@ def sources():
                    ROOT / "replay_balance.py", ROOT / "bedroom_heat.example.yaml"])
 
 
-def archive(package=None):
+def archive(package=None, source_archive=None):
     """Only code, tests and the example. No host configuration or directory mounts."""
     runtime = verified_files(package) if package else None
     stream = BytesIO()
     with tarfile.open(fileobj=stream, mode="w:gz") as tar:
+        if source_archive:
+            data = source_archive.read_bytes()
+            check_source_archive(BytesIO(data), runtime or runtime_files())
+            info = tarfile.TarInfo("source.zip")
+            info.size = len(data)
+            tar.addfile(info, BytesIO(data))
         for path in sources():
             if not path.is_file() or path.resolve() != path:
                 raise ValueError(f"Expected a regular project file: {path.name}")
@@ -46,7 +52,7 @@ def archive(package=None):
     return stream.getvalue()
 
 
-def command(image, checks):
+def command(image, checks, *, store_archive=False):
     runner = """
 import os, subprocess, sys, tarfile
 with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as tar:
@@ -57,7 +63,8 @@ for name, args in checks:
     subprocess.run([sys.executable, "-B", *args], check=True)
     print("Passed", name, flush=True)
 """
-    selected = [(name, CHECKS[name]) for name in checks]
+    selected = [(name, CHECKS[name] + (["--archive", "source.zip"] if store_archive and name == "marketplace" else []))
+                for name in checks]
     return ["docker", "run", "--rm", "--pull", "never", "--network", "none", "-i",
             "--tmpfs", "/config:rw,size=128m", "--tmpfs", "/src:rw,size=32m",
             "--tmpfs", "/evidence:rw,size=256m", "--tmpfs", "/tmp:rw,size=256m",
@@ -68,8 +75,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True, help="Local Home Assistant image tag or digest")
     parser.add_argument("--package", type=Path, help="Use the validated release ZIP as the integration")
+    parser.add_argument("--source-archive", type=Path, help="Test the tracked project ZIP in Marketplace")
     parser.add_argument("--only", nargs="+", choices=CHECKS, help="Default runs every check")
     args = parser.parse_args()
     if not args.image or args.image.startswith("-"):
         parser.error("Expected a local Docker image")
-    raise SystemExit(subprocess.run(command(args.image, args.only or CHECKS), input=archive(args.package)).returncode)
+    cmd = command(args.image, args.only or CHECKS, store_archive=bool(args.source_archive))
+    raise SystemExit(subprocess.run(cmd, input=archive(args.package, args.source_archive)).returncode)

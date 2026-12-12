@@ -16,7 +16,7 @@ SETTINGS = {"thermostat": "climate.fixture", "bedroom_sensor": "sensor.bedroom",
             "weather": W, "humidifier": H}
 COLD = {"temperature": -10.0, "temperature_unit": "°C"}  # 老式双层 gives a 40 % cap.
 CASES = ("cold", "owner", "late_echo", "no_echo", "record_only", "manual", "missing", "restart",
-         "fahrenheit", "device_range", "unload_during_call", "periodic_save")
+         "fahrenheit", "device_range", "invalid_target", "unload_during_call", "periodic_save")
 M = 60
 BASE = """homeassistant:
   name: Fixture
@@ -199,6 +199,18 @@ async def exercise(case):
             hass.states.async_set(W, "cloudy", {"temperature": -35.0, "temperature_unit": "°C"})
             await enable()
             assert calls == [30] and type(calls[0]) is int, calls
+        elif case == "invalid_target":
+            behaviour[0] = "silent"
+            await enable()
+            assert calls == [40]
+            device(humidity=None)
+            await settle(180)
+            device(humidity=55, min_humidity=60)
+            await settle(240)
+            assert calls == [40] and status().core.owner == 55
+            device(min_humidity=30)
+            await settle(300)
+            assert calls == [40, 40], calls
         elif case == "unload_during_call":
             await choose("control", "自动")
             behaviour[0] = "block"

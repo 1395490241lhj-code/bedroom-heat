@@ -215,8 +215,8 @@ class HumidifierStatus(SensorEntity):
         row["sent"] = value
         setting, _, _ = self._settings()
         fresh = self._reading()
-        if (setting != "自动" or self._heating() != "自动" or not fresh.available or not fresh.on
-                or fresh.mode != "auto" or fresh.target != reading.target):
+        if (setting != "自动" or self._heating() != "自动" or not fresh.valid_target or not fresh.on
+                or fresh.mode != "auto" or fresh.target != reading.target or not fresh.low <= value <= fresh.high):
             self.core.cancel_sending()
             await self._save()
             row["result"] = "cancelled"

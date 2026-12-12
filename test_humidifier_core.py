@@ -18,6 +18,21 @@ def running(owner=55):
 
 
 class OwnershipTests(unittest.TestCase):
+    def test_missing_or_out_of_range_target_cannot_trigger_a_write_or_retry(self):
+        core = running()
+        core.sending(50, 0, retry=False)
+        for reading in (r(None), r(90), r(-1), Reading(True, True, "auto", 55, 42, 60, 40)):
+            with self.subTest(reading=reading):
+                self.assertIsNone(core.observe(reading, 180))
+                self.assertIsNone(core.decide(reading, 50, 180, writable=True).send)
+                self.assertEqual(core.owner, 55)
+        self.assertEqual(core.decide(r(55), 50, 181, writable=True).send, 50)
+
+    def test_bad_stored_cap_cannot_break_loading_or_leak_a_previous_owner(self):
+        saved = running().to_dict()
+        saved["cap"] = []
+        self.assertIsNone(HumidifierCore("humidifier.a", saved).owner)
+
     def test_cap_below_owner_is_written_once_and_confirmed(self):
         core = running()
         self.assertEqual(core.owner, 55)

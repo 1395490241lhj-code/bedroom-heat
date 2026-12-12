@@ -84,25 +84,48 @@ def verified_files(archive):
     return files
 
 
+def check_source_archive(archive, files):
+    """Compare the entire tracked component under a GitHub-style top-level directory."""
+    with ZipFile(archive) as source:
+        actual = {}
+        for item in source.infolist():
+            prefix, _, path = item.filename.partition("/")
+            if not path.startswith("custom_components/") or item.is_dir():
+                continue
+            if not prefix or path in actual:
+                raise ValueError("Ambiguous component path in source archive")
+            actual[path] = source.read(item)
+    if actual != {f"custom_components/bedroom_heat/{name}": data for name, data in files.items()}:
+        raise ValueError("Source archive and release ZIP contain different component files")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="Default: dist/<version>")
     parser.add_argument("--version", help="Require a matching manifest version")
+    parser.add_argument("--source-archive", type=Path, help="Check the exact Git source ZIP used by the store")
     args = parser.parse_args()
     files = runtime_files()
     version = check_metadata(files)
     if args.version and version != args.version:
         parser.error("Version mismatch")
+    if args.source_archive:
+        check_source_archive(args.source_archive, files)
     output = args.output or ROOT / "dist" / version
     payload = build(files)
     verified_files(BytesIO(payload))
-    output.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(payload).hexdigest()
-    for name, content in ((ASSET, payload), ("SHA256SUMS", f"{digest}  {ASSET}\n".encode())):
-        target = output / name
-        if target.is_symlink():
-            raise ValueError("Refusing to overwrite a symlink")
-        target.write_bytes(content)
+    artifacts = {output / ASSET: payload, output / "SHA256SUMS": f"{digest}  {ASSET}\n".encode()}
+    if output.is_symlink():
+        parser.error("Refusing to write to a symlink")
+    output.mkdir(parents=True, exist_ok=True)
+    for target, content in artifacts.items():
+        if target.is_symlink() or (target.exists() and (not target.is_file() or target.read_bytes() != content)):
+            parser.error(f"Refusing to replace {target}. Use a new version or a separate output directory.")
+    for target, content in artifacts.items():
+        if not target.exists():
+            with target.open("xb") as handle:
+                handle.write(content)
     print(f"Bedroom Heat {version}, {len(files)} files, {len(payload)} bytes, SHA-256 {digest}")
 
 

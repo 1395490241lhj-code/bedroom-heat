@@ -76,5 +76,7 @@ def next_cap(prev, outside_c, reported_at, now, window, correction):
 
 
 def capped_target(owner, cap, low, high):
-    """The owner's target, never above the cap, inside the device range."""
+    """Respect the device minimum only when that cannot exceed the owner's setting."""
+    if not 0 <= low <= high <= 100 or not low <= owner <= 100:
+        return None
     return min(max(min(owner, cap), low), high)

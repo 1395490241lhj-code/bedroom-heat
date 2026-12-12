@@ -23,6 +23,11 @@ class Reading:
     low: int = 0
     high: int = 100
 
+    @property
+    def valid_target(self):
+        return (self.available and type(self.target) is int
+                and 0 <= self.low <= self.target <= self.high <= 100)
+
 
 @dataclass(frozen=True)
 class Decision:
@@ -86,6 +91,8 @@ class HumidifierCore:
             sent = {"value": _int(sent["value"]), "at": _time(sent["at"]), "attempts": _int(sent["attempts"])}
         cap = saved["cap"]
         if cap is not None:
+            if not isinstance(cap, dict):
+                raise ValueError("Invalid humidity cap")
             window = cap.get("window")
             if window is not None and not isinstance(window, str):
                 raise ValueError(window)
@@ -139,7 +146,7 @@ class HumidifierCore:
         self._expire_own(now)
         if reading.available:
             self._gate(reading, now)
-        if reading.available and reading.target is not None:
+        if reading.valid_target:
             self.last_seen = reading.target
             if reading.target not in self.own:
                 self.owner = reading.target
@@ -161,7 +168,7 @@ class HumidifierCore:
         self._gate(reading, now)
         self._expire_own(now)
         target = reading.target
-        if target is None or target == self.last_seen:
+        if not reading.valid_target or target == self.last_seen:
             return None
         if self.last_seen is None:
             self.last_seen = target
@@ -182,7 +189,8 @@ class HumidifierCore:
     def decide(self, reading, target, now, *, writable):
         if not reading.available:
             return Decision("unavailable")
-        if self.owner is None or target is None:
+        if (not reading.valid_target or self.owner is None or target is None
+                or not reading.low <= target <= min(reading.high, self.owner)):
             return Decision("no_owner")
         if not reading.on or reading.mode != "auto" or self.left_auto:
             return Decision("device_off_auto")

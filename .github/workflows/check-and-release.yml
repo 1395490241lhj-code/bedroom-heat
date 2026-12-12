@@ -46,12 +46,13 @@ jobs:
       - name: Build a release ZIP and record the exact digest
         id: build
         run: |
-          python3 -B build_release.py --output dist
+          git archive --format=zip --prefix=bedroom-heat/ -o source.zip HEAD
+          python3 -B build_release.py --output dist --source-archive source.zip
           echo "digest=$(cut -d ' ' -f 1 dist/SHA256SUMS)" >> "$GITHUB_OUTPUT"
       - name: Prepare Home Assistant
         run: docker pull "$HA_IMAGE"
       - name: Test the packaged files with synthetic devices and no network
-        run: python3 -B verify_ha.py --image "$HA_IMAGE" --package dist/bedroom_heat.zip
+        run: python3 -B verify_ha.py --image "$HA_IMAGE" --package dist/bedroom_heat.zip --source-archive source.zip
 
   legacy-ha:
     runs-on: ubuntu-latest
@@ -66,7 +67,7 @@ jobs:
         run: |
           python3 -B build_release.py --output dist
           docker pull "$HA_IMAGE"
-          python3 -B verify_ha.py --image "$HA_IMAGE" --package dist/bedroom_heat.zip --only unit startup config
+          python3 -B verify_ha.py --image "$HA_IMAGE" --package dist/bedroom_heat.zip --only unit startup config humidifier
 
   publish:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
@@ -91,6 +92,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
+          head_sha=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)
+          test "$head_sha" = "$GITHUB_SHA"
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$VERSION" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$VERSION" <<< "$tags"; then
+            echo "Refusing to reuse an existing release tag"
+            exit 1
+          fi
           flags=()
           if [[ "$VERSION" == *b* ]]; then flags+=(--prerelease); fi
           gh release create "$VERSION" --target "$GITHUB_SHA" --title "Bedroom Heat $VERSION" \

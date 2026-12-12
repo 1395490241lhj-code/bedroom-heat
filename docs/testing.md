@@ -15,18 +15,21 @@ python3 -B -m unittest test_night test_night_control test_living_balance test_re
 从仓库根目录执行以下命令。脚本只读取指定的集成文件，检查 Python、JSON、翻译、图标、清单和 ZIP 内容。ZIP 根目录直接包含 `manifest.json`。Marketplace 和 HACS 从所选版本的组件目录安装，ZIP 用于手动下载。两条路径应交付相同的文件。
 
 ```sh
-python3 -B build_release.py --version 1.15.0b1
-(cd dist/1.15.0b1 && shasum -a 256 -c SHA256SUMS)
+git archive --format=zip --prefix=bedroom-heat/ -o dist-source.zip HEAD
+python3 -B build_release.py --version 1.15.0b2 --source-archive dist-source.zip
+(cd dist/1.15.0b2 && shasum -a 256 -c SHA256SUMS)
 ```
 
-推送主分支与提交拉取请求只触发检查。维护者如需发布，在 GitHub Actions 中从主分支手动运行 **Check and release Bedroom Heat**，输入与组件清单完全一致的新版本号。只有检查通过且二次构建的 SHA-256 一致才会创建 Release。形如 `1.15.0b1` 的版本会标为预发布版。不会覆盖已发布的同名版本。仓库目前通过自定义链接分发，未申请默认商店收录，也未指定开源许可证。HACS Action 只略过默认收录涉及的许可证检查。
+同一目录只允许重复生成完全相同的 ZIP 和校验值。构建已提交版本时传入 Git 源码归档，脚本会核对集成目录的全部文件，防止商店多装或少装。开发期间可省略源码归档并通过 `--output` 指定单独的目录。
+
+推送主分支与提交拉取请求只触发检查。维护者如需发布，在 GitHub Actions 中从主分支手动运行 **Check and release Bedroom Heat**，输入与组件清单完全一致的新版本号。只有检查通过且二次构建的 SHA-256 一致才会创建 Release。形如 `1.15.0b2` 的版本会标为预发布版。发布前会重新核对远端主分支，拒绝复用已有标签。仓库目前通过自定义链接分发，未申请默认商店收录，也未指定开源许可证。HACS Action 只略过默认收录涉及的许可证检查。
 
 ## 隔离运行 Home Assistant
 
 先在本机准备好与目标系统对应的 Home Assistant Docker 镜像。从 `docker image ls` 中选取本地名称、标签或镜像 ID。以下命令使用 shell 变量 `HA_IMAGE` 指定该镜像。
 
 ```sh
-python3 -B verify_ha.py --image "${HA_IMAGE}" --package dist/1.15.0b1/bedroom_heat.zip
+python3 -B verify_ha.py --image "${HA_IMAGE}" --package dist/1.15.0b2/bedroom_heat.zip --source-archive dist-source.zip
 python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 ```
 
@@ -37,12 +40,12 @@ python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 | `unit` | 单元测试、控制权冲突、离线回放与预测 |
 | `startup` | 加载集成、注册辅助实体、模拟 AI 路由、重启后恢复原行程 |
 | `config` | 全新配置、翻译、重命名、重配、行程重启、旧 YAML 迁移和回退 |
-| `marketplace` | 使用 HA 2026.11.3 内置的商店代码检查目录识别、提取结果和清单 |
+| `marketplace` | 使用 HA 2026.11.3 内置的商店代码检查目录识别、提取结果和清单。传入源码归档时对照真实的 Git 文件树 |
 | `arrival` | 第一人到家、状态交接、客厅连续上报和卧室达标时收热 |
 | `cold` | 低温保护、读数失效、手动操作、设备断开与恢复 |
 | `humidifier` | 加湿器冷天封顶、主人改动让出、迟到和缺失的回显、仅记录、设备离开自动、设备缺失、重启、°F 天气、设备范围、调用中卸载、定期存盘 |
 
-[运行脚本](../verify_ha.py) 将组件、测试、示例和研究脚本打包后通过标准输入传给容器。Docker 使用 `--pull never`、`--network none` 和 `--rm`。`/config`、`/src`、`/tmp` 与 `/evidence` 都在容器内存中。它不挂载家庭目录，不使用生产密钥，退出后不保留容器内的文件。
+[运行脚本](../verify_ha.py) 将组件、测试、示例、研究脚本及可选的 Git 源码归档打包后通过标准输入传给容器。Docker 使用 `--pull never`、`--network none` 和 `--rm`。`/config`、`/src`、`/tmp` 与 `/evidence` 都在容器内存中。它不挂载家庭目录，不使用生产密钥，退出后不保留容器内的文件。
 
 完整流程使用 HA `2026.11.3`，其中 Marketplace 验证使用该版本的内部接口。测试 HA `2026.10.4` 时跳过尚不存在的 Marketplace，使用 `--only unit startup config arrival cold`。配置流测试通过 HA 的流管理器提交合成数据。测试不连接 GitHub、真实设备或云模型，不能替代用户在真实界面的安装确认。
 

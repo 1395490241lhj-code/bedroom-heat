@@ -2,16 +2,16 @@
 
 一台墙上恒温器，两个升温速度不同的房间。Bedroom Heat 是 Home Assistant 的社区集成，使用卧室温度、墙温以及可选的客厅温度和天气，在离家、回家和夜间安排制热。
 
-**当前版本 1.15.0b1 为测试版。** 新装默认「暂停」和「仅本地」。选择「自动」后，集成可以操作真实设备。安装或更新前请备份 Home Assistant，并确认没有其他自动化同时接管恒温器。
+**当前版本 1.15.0b2 为测试版。** 新装默认「暂停」和「仅本地」。选择「自动」后，集成可以操作真实设备。安装或更新前请备份 Home Assistant，并确认没有其他自动化同时接管恒温器。
 
 <!-- ha-marketplace:exclude-start -->
 ## 安装
 
-[**① 在 Marketplace 打开 Bedroom Heat**](https://my.home-assistant.io/redirect/marketplace_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration) · [旧版 HACS 入口](https://my.home-assistant.io/redirect/hacs_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration) · [下载测试版 ZIP](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.15.0b1/bedroom_heat.zip)
+[**① 在 Marketplace 打开 Bedroom Heat**](https://my.home-assistant.io/redirect/marketplace_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration) · [旧版 HACS 入口](https://my.home-assistant.io/redirect/hacs_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration) · [下载测试版 ZIP](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.15.0b2/bedroom_heat.zip)
 
 - **HA 2026.11 及以上** 使用内置 [Marketplace](https://www.home-assistant.io/integrations/marketplace/)。点上方入口，按提示连接 GitHub、添加并确认安装。如果跳转未成功，在「设置 → Marketplace → 从链接添加」填入 `https://github.com/1395490241lhj-code/bedroom-heat`，类型选「集成」。
 - **HA 2026.10.4** 使用已有的 HACS。点「旧版 HACS 入口」，或按 [HACS 自定义仓库说明](https://www.hacs.xyz/docs/faq/custom_repositories/) 添加相同地址，类型选 Integration，再下载。
-- **选择版本** 时请认准 `1.15.0b1`。商店可能默认隐藏预发布版。可在对应仓库的设备页启用预发布选项。需要精确安装测试版时，使用上面的 ZIP 和 [SHA-256 校验值](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.15.0b1/SHA256SUMS)。手动安装请将 ZIP 里的文件直接解压到 `/config/custom_components/bedroom_heat/` 下，确认该目录直接包含 `manifest.json`。不要把它解压到配置根目录。
+- **选择版本** 时请认准 `1.15.0b2`。商店可能默认隐藏预发布版。可在对应仓库的设备页启用预发布选项。需要精确安装测试版时，使用上面的 ZIP 和 [SHA-256 校验值](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.15.0b2/SHA256SUMS)。手动安装请将 ZIP 里的文件直接解压到 `/config/custom_components/bedroom_heat/` 下，确认该目录直接包含 `manifest.json`。不要把它解压到配置根目录。
 - 如 HA 提示重启，请在合适的时间重启，随后刷新页面。安装新版本前先阅读 [更新与回退说明](docs/installation.md)。
 
 <!-- ha-marketplace:exclude-end -->
@@ -21,7 +21,7 @@
 [**② 添加 Bedroom Heat 集成**](https://my.home-assistant.io/redirect/config_flow_start/?domain=bedroom_heat)
 
 1. 打开上方链接，或进入「设置 → 设备与服务 → 添加集成」搜索 **Bedroom Heat**。每台 HA 配置一套。
-2. 选择恒温器和卧室温度传感器。客厅温度、天气、新风开关均可选。回家预热设定上限可在 24–25.5°C 之间选择，默认 25.5°C。新装无需编辑 YAML，保留「沿用旧版辅助实体」为关闭。
+2. 选择恒温器和卧室温度传感器。客厅温度、天气、新风开关和加湿器均可选。使用加湿器需要选择天气实体。回家预热设定上限可在 24–25.5°C 之间选择，默认 25.5°C。新装无需编辑 YAML，保留「沿用旧版辅助实体」为关闭。
 3. 在设备页核对「卧室回家预热状态」和设备读数。确认温控范围、时区及控制权后再选「自动」。如需更换设备或调整上限，先等行程及恢复结束，切到「暂停」与「仅本地」，再从集成菜单选择「重新配置」。
 4. 如需离家和回家控制，将现有在家检测系统的最后一人离家、第一人到家事件分别连接到对应按钮。按钮代表真实居住状态变更。不要在家中随意试按。
 
@@ -54,7 +54,7 @@
 | 17:00–22:00 | 客厅优先，客厅达到 25.0°C 就拦截继续升温。 |
 | 22:00–次日 08:00 | 卧室优先，目标 22–23°C，客厅达到 25.2°C 时拦截继续升温。 |
 | 手动调整 | 夜间控制让出 30 分钟。恢复时只接管仍属于自动控制的设定。 |
-| 加湿器（可选） | 天冷时把目标临时压到冷天上限，防止窗户结露。只压低，不抬高；主人改动后让出 30 分钟。需要天气，建议先选「仅记录」。 |
+| 加湿器（可选） | 天冷时把目标临时压到冷天上限，降低窗户结露风险。回暖时最多恢复到主人设定的值。手动调整后让出 30 分钟。需要天气，建议先选「仅记录」。 |
 
 夜间每约半小时决策一次，卧室达到 23°C 有提前收热路径。夜间自动设定范围为 22.5–25.5°C，步进 0.5°C。当前模型假设墙温与制热启动之间约有 1°C 温差。设备读数、回风布局和热惯性会影响这个估算。设定已回读只能证明设备接受了目标，无法证明压缩机正在运行。
 

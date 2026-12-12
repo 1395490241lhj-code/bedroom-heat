@@ -44,6 +44,8 @@ class ColdCapTests(unittest.TestCase):
         self.assertEqual(capped_target(55, 50, 1, 70), 50)
         self.assertEqual(capped_target(40, 55, 1, 70), 40)
         self.assertEqual(capped_target(55, 20, 30, 70), 30)
+        self.assertIsNone(capped_target(25, 20, 30, 70))
+        self.assertIsNone(capped_target(55, 20, 60, 40))
 
 
     def test_a_settings_change_applies_at_once_even_when_it_raises_the_cap(self):
