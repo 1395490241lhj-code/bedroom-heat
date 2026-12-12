@@ -18,7 +18,7 @@ from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from . import night, presentation, thermostat as climate
+from . import learning, night, presentation, thermostat as climate
 from .boost import ColdControl
 from .cold_policy import COLD_MINUTES, WARM_MINUTES
 from .observations import forecast_attributes
@@ -66,6 +66,8 @@ async def async_setup_platform(hass, config, async_add_entities, discovery_info=
     async_add_entities([HeatingStatus(
         thermostat=config["thermostat"], bedroom_sensor=config["bedroom_sensor"],
         thermostat_type=config.get("thermostat_type", "range"),
+        learning_mode=config.get("learning_mode", "standard"),
+        learning_generation=config.get("learning_generation", 0),
         living_sensor=config.get("living_sensor"), weather=config.get("weather"),
         erv_switch=config.get("erv_switch"), prefs=prefs, localized=config.get("localized_entities", False),
     )])
@@ -82,6 +84,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
         living_sensor=config.get("living_sensor"), weather=config.get("weather"),
         erv_switch=config.get("erv_switch"), controls=controls, entry_id=entry.entry_id,
         preheat_cap=config["preheat_cap"], localized=config.get("localized_entities", False),
+        learning_mode=entry.options.get("learning_mode", "standard"),
+        learning_generation=entry.options.get("learning_generation", 0),
         prefs=Preferences.parse(entry.options.get("preferences", {}), preheat_cap=config["preheat_cap"],
                                 device_targets=True),
     )
@@ -102,7 +106,8 @@ class HeatingStatus(SensorEntity):
 
     def __init__(self, *, thermostat=CLIMATE, bedroom_sensor=ROOM, living_sensor=None,
                  weather=WEATHER, erv_switch=ERV, controls=LEGACY, entry_id=None, preheat_cap=25.5,
-                 prefs=DEFAULTS, localized=False, thermostat_type="range"):
+                 prefs=DEFAULTS, localized=False, thermostat_type="range",
+                 learning_mode="standard", learning_generation=0):
         super().__init__()
         self.installed = False
         self._entry_id = entry_id
@@ -124,6 +129,9 @@ class HeatingStatus(SensorEntity):
         self._departure, self._arrival = controls["departure"], controls["arrival"]
         self._preheat_cap = preheat_cap
         self._prefs = prefs
+        self._learning_mode = learning_mode if learning_mode in learning.MODES else "standard"
+        self._generation = learning_generation
+        self._adaptation = None
         if entry_id:
             self._attr_device_info = {"identifiers": {(DOMAIN, entry_id)}, "name": "Bedroom Heat"}
         self._thermostat_type = thermostat_type
@@ -162,7 +170,10 @@ class HeatingStatus(SensorEntity):
                 and self.hass.states.is_state(self._ai, self._local_ai))
 
     def _check_bindings(self, data):
-        if pending(data) and Preferences.parse(data.get("preferences", {}), device_targets=True) != self._prefs:
+        if pending(data) and (
+                Preferences.parse(data.get("preferences", {}), device_targets=True) != self._prefs
+                or data.get("learning_mode", "standard") != self._learning_mode
+                or data.get("learning_generation", 0) != self._generation):
             raise ValueError("Finish pending operations with the previous Bedroom Heat preferences first.")
         # Never replay pending commands or restore a setpoint on a newly mapped device.
         if (self._entry_id and check_store(data, self._bindings, self._entry_id)
@@ -279,6 +290,8 @@ class HeatingStatus(SensorEntity):
         await self._store.async_save({
             "bindings": self._bindings,
             **({"preferences": self._prefs.as_dict()} if self._prefs != DEFAULTS else {}),
+            **({"learning_mode": self._learning_mode} if self._learning_mode != "standard" else {}),
+            **({"learning_generation": self._generation} if self._generation else {}),
             **({"controller_id": self._entry_id} if self._entry_id else {}),
             "trip": trip, "trip_learning": learning, "departure_setback": self._setback,
             "last_departure_press": self._last_departure_press, "away_hold": self._away_hold,
@@ -350,6 +363,9 @@ class HeatingStatus(SensorEntity):
                 attrs["低温加热最迟重新待命"] = self._local(self._cold.block_ends())
         elif self._cold.skip_reason and not self._cold.run and self._automatic_heat():
             attrs["低温加热未启动原因"] = self._cold.skip_reason
+        scheduled = self._records.active.get("scheduled")
+        note = scheduled.conditions.get("adaptation") if scheduled else self._adaptation
+        attrs.update(presentation.learning_attributes(self._learning_mode, note if self._trip else None))
         if due:
             attrs["预计到家"] = dt_util.as_local(dt_util.utc_from_timestamp(due)).isoformat()
         if lead is not None:
@@ -439,11 +455,13 @@ class HeatingStatus(SensorEntity):
         """A preserved trip can resume control, but cannot teach a heating rate across a gap."""
         if not self._trip or not self._trip.requested:
             return False
-        if unit and unit.state not in ("unknown", "unavailable") and complete_range(unit.attributes):
-            return False
         obs = self._records.active.get("scheduled")
         if obs is None or obs.conditions.get("control_gap"):
             return False
+        if unit and unit.state not in ("unknown", "unavailable") and complete_range(unit.attributes):
+            note = obs.conditions.get("adaptation")
+            if not note or note.get("profile") == self._profile(unit, obs.target):
+                return False
         self._trip.learn = False
         obs.conditions["control_gap"] = True
         return True
@@ -1198,7 +1216,7 @@ class HeatingStatus(SensorEntity):
             erv=self._night_erv_state(), prefs=self._prefs)
         if inputs is None:
             return
-        fans = night.allowed_fans(unit.attributes.get("fan_modes")) if inputs["fan"] is not None else []
+        fans = night.allowed_fans(unit.attributes.get("fan_modes")) if climate.can_set_fan(unit.attributes) else []
         # Asked only when night control could act: the unit is on, or it switched it off itself.
         # An early stop takes no fresh-air decision: the unit stays as the last decision left it.
         erv = (ask and self._night_erv_free(local)
@@ -1621,7 +1639,8 @@ class HeatingStatus(SensorEntity):
             # A provider may reply after a new reading. Neither sample can relax the other's veto.
             living = max((v for v in (inputs.get("living_c"), self._fresh_living(now))
                           if v is not None), default=None)
-            fans = [mode for mode in fans if mode in night.allowed_fans(unit.attributes.get("fan_modes"))]
+            offered = night.allowed_fans(unit.attributes.get("fan_modes")) if climate.can_set_fan(unit.attributes) else []
+            fans = [mode for mode in fans if mode in offered]
             final = night.guard(proposal, low=low, high=high, fan=fan, wall=inputs["wall_c"], fans=fans,
                                 living=living, room=inputs["bedroom_c"],
                                 evening=night.living_first(local, self._prefs), prefs=self._prefs, grid=grid)
@@ -1823,7 +1842,7 @@ class HeatingStatus(SensorEntity):
                                               restore=bool(session["ending"]), grid=grid):
             return  # Fan "high", or a stored setpoint that no decision of this build could have made.
         if field == "fan":
-            if (unit.attributes.get("fan_mode") is None
+            if (not climate.can_set_fan(unit.attributes)
                     or value not in night.allowed_fans(unit.attributes.get("fan_modes"))):
                 return
             try:
@@ -1860,16 +1879,37 @@ class HeatingStatus(SensorEntity):
         adjustment = self._weather_change(room, trend, now, due)
         return base, max(15, min(90, base + adjustment)) if adjustment else base
 
+    def _profile(self, unit, target):
+        if (not unit or not complete_range(unit.attributes)
+                or not climate.command(unit, self._thermostat_type, target, unit.attributes["target_temp_high"])):
+            return None
+        return learning.profile_id(self._bindings, climate.Grid.from_attrs(unit.attributes), self._prefs,
+                                   self._preheat_cap, target, unit.attributes.get("fan_mode"), self._generation)
+
+    def _estimate(self, unit, room, stamp, now, baseline, can_shorten):
+        target = self._preheat_target(unit, room, stamp, now, unit.attributes["target_temp_high"])
+        profile = self._profile(unit, target)
+        if not profile:
+            return None
+        bedroom = self.hass.states.get(self._bedroom_sensor)
+        if (not bedroom or bedroom.attributes.get("restored")
+                or not 0 <= now - unit.last_reported.timestamp() <= 2 * 3600
+                or unit.attributes.get("target_temp_low") != self._prefs.away):
+            return None
+        return learning.assess(self._records.completed, profile=profile, now=now, prefs=self._prefs,
+                               room=room, room_at=stamp, target=target, baseline=baseline,
+                               mode=self._learning_mode, can_shorten=can_shorten)
+
     def _preheat_target(self, unit, room, stamp, now, high):
         fresh = room if stamp is not None and 0 <= now - stamp <= 600 else None
         attrs = unit.attributes
         wall = attrs.get("current_temperature")
         limit = min(high, self._preheat_cap)
-        if attrs.get("target_temp_step") is None:
-            return min(limit, preheat_target(fresh, wall, high, self._prefs))
         grid = climate.Grid.from_attrs(attrs)
         if grid is None or not grid.accepts(self._prefs.home):
             return None
+        if attrs.get("target_temp_step") is None and not (grid.minimum or 0) % 0.5:
+            return min(limit, preheat_target(fresh, wall, high, self._prefs))
         if fresh is None or fresh >= self._prefs.comfort or setpoint(wall) is None or not 5 <= wall <= 40:
             return self._prefs.home
         return grid.fit(wall + 1, self._prefs.home, limit, up=True)
@@ -1925,6 +1965,7 @@ class HeatingStatus(SensorEntity):
             _LOGGER.exception("Thermostat did not accept the heating setpoint")
 
     async def _advance(self, early):
+        self._adaptation = None
         now = self._now()
         room, trend = self._room(now)
         _, stamp = self._room_report()
@@ -2069,13 +2110,28 @@ class HeatingStatus(SensorEntity):
             return
         base_lead, lead = self._lead(room, trend, now, due)
         weather_change = lead - base_lead
+        note = None
+        if (self._learning_mode != "standard" and actual is None and not trip.mixed
+                and not trip.requested):
+            can_shorten = (room is not None and room > self._cold.thresholds[0]
+                           and weather_change <= 0 and (trend is None or trend > -0.4))
+            note = self._estimate(unit, room, stamp, now, lead, can_shorten)
+            if note:
+                self._adaptation = note
+                lead += note["adjustment"]
+        elif trip.requested and (obs := self._records.active.get("scheduled")):
+            # Keep a previously issued start through acknowledgement and retries.
+            prior = obs.conditions.get("adaptation")
+            if (isinstance(prior, dict) and prior.get("adjustment") and obs.eta == due
+                    and actual is None and setpoint(obs.lead) is not None and 15 <= obs.lead <= 90):
+                lead = obs.lead
         inputs = (room, round(trend, 1) if trend is not None else None, weather_change, lead)
         remaining = (due - now) / 60
         window = (room is not None and room < self._prefs.home and not trip.requested
                   and lead < remaining <= min(lead + 5, 90))
         if remaining > lead and not (window and early == inputs):
             self._show("离家保温 · 等待预热" if room is not None else "卧室读数缺失 · 固定提前一小时",
-                       due, lead, lead - base_lead)
+                       due, lead, weather_change)
             if window and not trip.ai_asked:
                 controls = self._control_snapshot()
                 preferred = self.hass.states.get(self._ai)
@@ -2113,9 +2169,11 @@ class HeatingStatus(SensorEntity):
             self._preheat_raised = {"low": trip.target, "at": now} if trip.target > self._prefs.home else None
             self._begin_observation("scheduled", now, trip.target, room, stamp, unit,
                                     eta=planned, band=trip.band, lead=lead,
-                                    conditions={"ai_start": early_controls is not None,
-                                                "mixed": trip.mixed})
-            trip.learn = (room is not None and room < self._prefs.comfort and due - now >= 15 * 60
+                                    conditions={"ai_start": early_controls is not None, "mixed": trip.mixed,
+                                                **({"adaptation": note} if note and not early_controls else {})})
+            # An adjusted run must not train the old correction a second time.
+            trip.learn = (not (note and note["adjustment"])
+                          and room is not None and room < self._prefs.comfort and due - now >= 15 * 60
                           and not trip.mixed and early_controls is None and actual is None)
         trip.attempts += 1
         trip.requested = now
@@ -2128,6 +2186,9 @@ class HeatingStatus(SensorEntity):
                 or not unit or unit.state != "heat" or not complete_range(unit.attributes)
                 or unit.attributes.get("target_temp_low") != self._prefs.away
                 or not climate.command(unit, self._thermostat_type, trip.target, high)
+                or (note and note["adjustment"] and (
+                    (room, stamp) != self._room_report() or self._now() - stamp > night.FRESH
+                    or self._profile(unit, trip.target) != note["profile"]))
                 or not self.hass.states.is_state(self._mode, self._automatic)
                 or (self._presence.arrival_since(trip.left) or self._due(trip.left)) != due):
             (trip.requested, trip.due, trip.attempts, trip.learn, trip.band, trip.target,

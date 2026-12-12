@@ -120,7 +120,9 @@
           "sleep_high": "Bedroom upper target",
           "living_limit": "Living room limit with living room priority",
           "bedroom_limit": "Living room limit with bedroom priority",
-          "manual_minutes": "Pause night control after a manual change"
+          "manual_minutes": "Pause night control after a manual change",
+          "learning_mode": "Return heating model",
+          "reset_learning": "Collect new heating samples"
         },
         "data_description": {
           "home": "Thermostat setting on return. Keep it at or below the preheat ceiling.",
@@ -129,7 +131,9 @@
           "away": "Thermostat setting while away. Keep it below the return setpoint.",
           "sleep_low": "Lower end of the measured bedroom temperature range.",
           "sleep_high": "Upper end of the measured bedroom temperature range. Set this above the lower target.",
-          "bedroom_limit": "When the bedroom has priority, this is still a limit on the living room temperature."
+          "bedroom_limit": "When the bedroom has priority, this is still a limit on the living room temperature.",
+          "learning_mode": "Standard keeps existing timing. Observe compares predictions locally. Adaptive may adjust scheduled starts by up to 10 minutes after three verified predictions.",
+          "reset_learning": "Select after moving the sensor or changing equipment. Starts a new sample group when saved. Keeps trip history and standard adjustments."
         }
       }
     },
@@ -154,6 +158,13 @@
       "options": {
         "bedroom": "Bedroom",
         "living_room": "Living room"
+      }
+    },
+    "learning_mode": {
+      "options": {
+        "standard": "Standard",
+        "observe": "Observe only",
+        "adaptive": "Adaptive"
       }
     }
   },
@@ -636,6 +647,46 @@
           },
           "target_step_c": {
             "name": "Setpoint step (°C)"
+          },
+          "learning_mode": {
+            "name": "Return heating model",
+            "state": {
+              "standard": "Standard",
+              "observe": "Observe only",
+              "adaptive": "Adaptive"
+            }
+          },
+          "learning_status": {
+            "name": "Return heating assessment",
+            "state": {
+              "idle": "Waiting for a scheduled return",
+              "unavailable": "Not applicable to this trip",
+              "collecting": "Collecting heating samples",
+              "unstable": "Heating rate varies too much",
+              "checking": "Checking earlier predictions",
+              "similar": "Close to standard timing",
+              "protected": "Keeping the standard start time",
+              "ready": "Recommendation verified",
+              "applied": "Adjustment applied"
+            }
+          },
+          "standard_lead_minutes": {
+            "name": "Standard lead (min)"
+          },
+          "suggested_lead_minutes": {
+            "name": "Suggested lead (min)"
+          },
+          "adaptive_adjustment_minutes": {
+            "name": "Applied adjustment (min)"
+          },
+          "heating_rate_samples": {
+            "name": "Valid heating samples"
+          },
+          "verified_predictions": {
+            "name": "Consecutive verified predictions"
+          },
+          "heating_rate_c_per_hour": {
+            "name": "Bedroom heating rate (°C/h)"
           }
         }
       },

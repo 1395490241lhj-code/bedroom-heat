@@ -10,6 +10,14 @@ def row(at, living, bedroom, setpoint=25):
 
 
 class ReplayTests(unittest.TestCase):
+    def test_stop_uses_the_step_and_origin_reported_for_that_thermostat(self):
+        for step, minimum, low, expected in ((1, 7, 25, 24), (0.25, 7, 25.25, 24.5), (1, 7.5, 25.5, 24.5)):
+            live = row(0, 25.5, 22.1)["inputs"] | {
+                "target_temp_step": step, "min_temp": minimum, "heat_setpoint_c": low, "wall_c": 24.6}
+            self.assertEqual(list(opportunities([live | {"at": 0}, live | {"at": 600}])),
+                             [(600, "living_room", expected)])
+        self.assertEqual(list(opportunities([live | {"at": 0}, live | {"at": 600, "target_temp_step": 0}])), [])
+
     def test_uses_the_bands_in_force_at_each_sample_without_lending_hot_time(self):
         from datetime import datetime, timezone
 

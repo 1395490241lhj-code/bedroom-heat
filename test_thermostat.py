@@ -216,3 +216,18 @@ class ControllerTests(BoostControllerFixture):
         self.publish(sensor.CLIMATE, "heat", **SINGLE)
         await self.drain()
         self.assertIsNone(c._cold.run)
+
+    async def test_read_only_fan_attribute_does_not_grant_a_fan_write(self):
+        c, f = self.control, self.f
+        f.state(sensor.CLIMATE, "heat", **(SINGLE | {
+            "temperature": 24, "fan_mode": "auto", "fan_modes": ["auto", "medium"]}))
+        await c._night_cycle(f.now, c._night_clock())
+        self.assertEqual([call.args[1] for call in f.calls.await_args_list], ["set_temperature"])
+        self.assertEqual(c._night_session["now"]["fan"], "auto")
+
+    async def test_fractional_origin_with_unreported_step_uses_half_degrees_from_the_minimum(self):
+        c, f = self.control, self.f
+        c._prefs = sensor.Preferences(away=21.75, home=23.75)
+        f.state(sensor.CLIMATE, "heat", temperature=21.75, min_temp=7.25, max_temp=30,
+                current_temperature=23.1, supported_features=1)
+        self.assertEqual(c._preheat_target(c._unit(), 21, f.now, f.now, 30), 24.25)

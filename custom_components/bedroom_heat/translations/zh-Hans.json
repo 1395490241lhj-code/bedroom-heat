@@ -120,7 +120,9 @@
           "sleep_high": "睡眠温度上限",
           "living_limit": "客厅优先时的客厅上限",
           "bedroom_limit": "卧室优先时的客厅上限",
-          "manual_minutes": "手动调整后暂停夜间调节"
+          "manual_minutes": "手动调整后暂停夜间调节",
+          "learning_mode": "预热学习模式",
+          "reset_learning": "重新收集升温样本"
         },
         "data_description": {
           "home": "到家时的恒温器设定。不能超过回家预热上限。",
@@ -129,7 +131,9 @@
           "away": "离家时的恒温器设定。应低于回家设定。",
           "sleep_low": "卧室实测温度的目标下限。",
           "sleep_high": "卧室实测温度的目标上限。应高于下限。",
-          "bedroom_limit": "卧室优先时仍按客厅实测温度拦截升温。"
+          "bedroom_limit": "卧室优先时仍按客厅实测温度拦截升温。",
+          "learning_mode": "标准沿用原有规则。仅观察在本地对照预测与实测。自适应连续验证三次后，可将预计回家前的启动时间最多调整 10 分钟。",
+          "reset_learning": "移动传感器或更换设备后可勾选。保存时开始积累新样本，保留历史行程和原有分档修正。"
         }
       }
     },
@@ -154,6 +158,13 @@
       "options": {
         "bedroom": "卧室",
         "living_room": "客厅"
+      }
+    },
+    "learning_mode": {
+      "options": {
+        "standard": "标准",
+        "observe": "仅观察",
+        "adaptive": "自适应"
       }
     }
   },
@@ -636,6 +647,46 @@
           },
           "target_step_c": {
             "name": "温度步长 (°C)"
+          },
+          "learning_mode": {
+            "name": "预热学习模式",
+            "state": {
+              "standard": "标准",
+              "observe": "仅观察",
+              "adaptive": "自适应"
+            }
+          },
+          "learning_status": {
+            "name": "预热学习状态",
+            "state": {
+              "idle": "等待预计到家时间",
+              "unavailable": "本次不适用",
+              "collecting": "收集升温样本",
+              "unstable": "升温速度波动较大",
+              "checking": "核对事前建议",
+              "similar": "与标准方案接近",
+              "protected": "保留标准启动时间",
+              "ready": "建议已通过核对",
+              "applied": "已采用调整"
+            }
+          },
+          "standard_lead_minutes": {
+            "name": "标准提前 (分钟)"
+          },
+          "suggested_lead_minutes": {
+            "name": "建议提前 (分钟)"
+          },
+          "adaptive_adjustment_minutes": {
+            "name": "学习修正 (分钟)"
+          },
+          "heating_rate_samples": {
+            "name": "有效升温样本"
+          },
+          "verified_predictions": {
+            "name": "连续验证次数"
+          },
+          "heating_rate_c_per_hour": {
+            "name": "卧室升温速度 (°C/小时)"
           }
         }
       },

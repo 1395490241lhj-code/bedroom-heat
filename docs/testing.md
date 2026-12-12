@@ -5,7 +5,7 @@
 从仓库根目录运行。该组测试使用 Python 自带的测试框架，替代 Home Assistant 的设备和服务接口。验证过的本地解释器是 Python 3.15。
 
 ```sh
-python3 -B -m unittest test_thermostat test_preferences test_night test_night_control test_living_balance test_replay_balance test_entity_config test_config_entry test_preheat_target test_humidity_policy test_humidifier_core test_release
+python3 -B -m unittest test_learning test_thermostat test_preferences test_night test_night_control test_living_balance test_replay_balance test_entity_config test_config_entry test_preheat_target test_humidity_policy test_humidifier_core test_release
 ```
 
 这一步检查温度边界、持续偏热的证据、重新上报与过期、设备映射、手动接管、异步执行后的复核和回放。单独运行它无法确认 Home Assistant 是否能加载平台。
@@ -17,8 +17,8 @@ python3 -B -m unittest test_thermostat test_preferences test_night test_night_co
 ```sh
 mkdir -p dist
 git archive --format=zip --prefix=bedroom-heat/ -o dist/source.zip HEAD
-python3 -B build_release.py --version 1.16.0b3 --source-archive dist/source.zip
-(cd dist/1.16.0b3 && shasum -a 256 -c SHA256SUMS)
+python3 -B build_release.py --version 1.16.0b4 --source-archive dist/source.zip
+(cd dist/1.16.0b4 && shasum -a 256 -c SHA256SUMS)
 ```
 
 同一目录只允许重复生成完全相同的 ZIP 和校验值。构建已提交版本时传入 Git 源码归档，脚本会核对集成目录的全部文件，防止商店多装或少装。开发期间可省略源码归档并通过 `--output` 指定单独的目录。
@@ -30,7 +30,7 @@ python3 -B build_release.py --version 1.16.0b3 --source-archive dist/source.zip
 先在本机准备好与目标系统对应的 Home Assistant Docker 镜像。从 `docker image ls` 中选取本地名称、标签或镜像 ID。以下命令使用 shell 变量 `HA_IMAGE` 指定该镜像。
 
 ```sh
-python3 -B verify_ha.py --image "${HA_IMAGE}" --package dist/1.16.0b3/bedroom_heat.zip --source-archive dist/source.zip
+python3 -B verify_ha.py --image "${HA_IMAGE}" --package dist/1.16.0b4/bedroom_heat.zip --source-archive dist/source.zip
 python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 ```
 
@@ -40,7 +40,7 @@ python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 | --- | --- |
 | `unit` | 单元测试、控制权冲突、离线回放与预测 |
 | `startup` | 加载集成、注册辅助实体、模拟 AI 路由、重启后恢复原行程 |
-| `config` | 单设定和上下限、设备步长、全新配置、英文和简体中文、通知原设定与风档、旧条目切换与恢复、重命名、重配、行程重启、旧 YAML 迁移和回退、每周时间表、跨午夜、偏好保存与取消、设备变更和恢复冲突 |
+| `config` | 单设定和上下限、设备步长、全新配置、英文和简体中文、通知原设定与风档、旧条目切换与恢复、重命名、重配、行程重启、旧 YAML 迁移和回退、每周时间表、跨午夜、偏好保存与取消、设备变更和恢复冲突、学习模式、重置样本与自适应启动时机 |
 | `marketplace` | 使用 HA 2026.11.3 内置的商店代码检查目录识别、提取结果和清单。传入源码归档时对照真实的 Git 文件树 |
 | `arrival` | 第一人到家、状态交接、客厅连续上报和卧室达标时收热 |
 | `cold` | 低温保护、读数失效、手动操作、设备断开与恢复 |
@@ -58,6 +58,12 @@ python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 
 在隔离的 HA 中运行 `config` 组可验证控件默认值、系统语言更改、状态回读、重配时的控制权检查、YAML 混合迁移及自定义 ID。该组模拟不含显示选项的旧条目。验证跨版本升级时，另用原版安装包创建带行程的合成实例，保留该实例的配置与存储，替换完整组件目录后启动候选版，核对行程、学习次数、ID 与设备调用次数。不要将真实家庭配置复制到测试目录。
 
+## 升温学习验收
+
+`python3 -B -m unittest test_learning` 用合成的连续上报生成行程，先保存预测再生成结果。测试快升温、慢升温、未达标、升温波动、设备变更、样本过期、改期、冷天限制、读数缺失及重试。七天连续模拟从空存储开始，在切换到自适应后核对旧分档是否停止重复修正。
+
+隔离 HA 的 `config` 组还包括 `learning`、`learning_restart` 和 `adaptive_start`。它们通过配置向导切换模式，用真实的 HA 存储读回合成样本，验证重启后样本分组、提前量和服务调用。检查预热计划时请同时查看标准提前量、建议值和实际修正。不要用住宅中的离家按钮做回归测试。
+
 ## 回放已有数据
 
 [回放脚本](../replay_balance.py) 从标准输入读取 JSON，只输出两个优先时段的汇总。输入可以是复制到仓库外的 `bedroom_heat.night` 文件，也可以是包含 `decisions` 的 JSON 对象。记录可能含有模型回答和家庭作息，切勿提交原件。
@@ -68,7 +74,7 @@ python3 -B replay_balance.py --since 2025-01-01T17:00:00+00:00 < /path/outside-r
 
 `--since` 需要明确的 UTC 偏移量。截止点之前的记录可以提供趋势依据，不计入区间汇总。程序不使用后续读数、模型理由或事后结果来判断当时的趋势。
 
-常规决策通常相隔约半小时，无法据此确定中间是否持续过热。只有另外提供 `reports` 时，输出才有 `potential_stops`。下面的合成样本展示一次可能的收热时刻。
+常规决策通常相隔约半小时，无法据此确定中间是否持续过热。只有另外提供 `reports` 时，输出才有 `potential_stops`。如果恒温器有特定步长，请在用于判断的报告中提供当时的 `target_temp_step`、`min_temp` 与 `max_temp`。缺少步长时回放按 0.5°C 处理。下面的合成样本展示一次可能的收热时刻。
 
 ```json
 {

@@ -4,10 +4,11 @@ from math import ceil, floor, isfinite
 
 from .policy import complete_range, setpoint, supports_targets
 
-# ClimateEntityFeature.TARGET_TEMPERATURE and TARGET_TEMPERATURE_RANGE.
+# ClimateEntityFeature.TARGET_TEMPERATURE, TARGET_TEMPERATURE_RANGE and FAN_MODE.
 # Keep the policy layer usable by the offline tools without importing HA.
 SINGLE = 1
 RANGE = 2
+FAN_MODE = 8
 
 
 @dataclass(frozen=True)
@@ -65,7 +66,11 @@ class Grid:
 
 def _feature(attrs, bit):
     flags = attrs.get("supported_features")
-    return flags is None or (isinstance(flags, int) and not isinstance(flags, bool) and flags >= 0 and flags & bit)
+    return flags is None or (isinstance(flags, int) and not isinstance(flags, bool) and flags >= 0 and bool(flags & bit))
+
+
+def can_set_fan(attrs):
+    return attrs.get("fan_mode") is not None and _feature(attrs, FAN_MODE)
 
 
 def _celsius(attrs):

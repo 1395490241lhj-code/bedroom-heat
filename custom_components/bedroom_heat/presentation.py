@@ -64,7 +64,45 @@ HEATING_STATES = {
     "低温加热未获确认": "cold_failed"
 }
 
+LEARNING_MODES = {"standard": "标准", "observe": "仅观察", "adaptive": "自适应"}
+LEARNING_STATES = {
+    "idle": "等待预计到家时间",
+    "unavailable": "本次不适用",
+    "collecting": "收集升温样本",
+    "unstable": "升温速度波动较大",
+    "checking": "核对事前建议",
+    "similar": "与标准方案接近",
+    "protected": "保留标准启动时间",
+    "ready": "建议已通过核对",
+    "applied": "已采用调整",
+}
+
+
+def learning_attributes(mode, note):
+    """Publish only the current estimate, without a profile key, times or raw history."""
+    attrs = {"预热学习模式": LEARNING_MODES[mode]}
+    if mode == "standard":
+        return attrs
+    if not note:
+        return {**attrs, "预热学习状态": LEARNING_STATES["idle"]}
+    attrs["预热学习状态"] = LEARNING_STATES.get(note.get("state"), LEARNING_STATES["unavailable"])
+    for key, label in (("baseline", "标准提前_分钟"), ("proposed", "建议提前_分钟"),
+                       ("adjustment", "学习修正_分钟"), ("samples", "有效升温样本"),
+                       ("verified", "连续验证次数"), ("rate", "卧室升温速度_°C每小时")):
+        if note.get(key) is not None:
+            attrs[label] = note[key]
+    return attrs
+
+
 ATTRIBUTES = {
+    "预热学习模式": "learning_mode",
+    "预热学习状态": "learning_status",
+    "标准提前_分钟": "standard_lead_minutes",
+    "建议提前_分钟": "suggested_lead_minutes",
+    "学习修正_分钟": "adaptive_adjustment_minutes",
+    "有效升温样本": "heating_rate_samples",
+    "连续验证次数": "verified_predictions",
+    "卧室升温速度_°C每小时": "heating_rate_c_per_hour",
     "版本": "version",
     "恒温器设定方式": "thermostat_type",
     "温度步长_°C": "target_step_c",
@@ -126,6 +164,8 @@ LAST_RUN = {
 }
 
 VALUES = {
+    "learning_mode": {name: code for code, name in LEARNING_MODES.items()},
+    "learning_status": {name: code for code, name in LEARNING_STATES.items()},
     "thermostat_type": {"上下限": "range", "单设定": "single"},
     "presence": {
         "有人在家": "home",

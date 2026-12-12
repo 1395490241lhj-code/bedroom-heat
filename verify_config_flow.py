@@ -26,6 +26,32 @@ BASE = """homeassistant:
 """
 
 
+def previous_runs(status):
+    """Generate six completed observations, with the proposal frozen before each run."""
+    from custom_components.bedroom_heat import learning
+    from custom_components.bedroom_heat.records import RunRecords
+
+    records = RunRecords({})
+    anchor = int(status._now())
+    profile = status._profile(status._unit(), 24)
+    assert profile
+    for i in range(6):
+        at = anchor - (6 - i) * 86400
+        note = learning.assess(records.completed, profile=profile, now=at, room=22.5, room_at=at,
+                               prefs=status._prefs, target=24, baseline=60, mode="observe", can_shorten=True)
+        records.start("scheduled", at, 24, 22.5, at, {
+            "original_target": 21.5, "home_c": 24, "away_c": 21.5, "room_goal_c": 23.5, "adaptation": note,
+        }, eta=at + 3600, band="60", lead=60)
+        obs = records.active["scheduled"]
+        obs.readback(24, at, now=at, room=22.5, room_at=at)
+        for minute in range(5, 61, 5):
+            t = at + 60 * minute
+            obs.observe(min(23.5, 22.5 + minute / 30), t, now=t)
+        records.finish("scheduled", t, "本次预热结束 · 恒温器维持 24°C", interrupted=False, at_eta=True, eta=t,
+                       room=23.5, room_at=t)
+    return records.completed
+
+
 async def exercise(case):
     from homeassistant import bootstrap
     from homeassistant.config_entries import ConfigEntryState, SOURCE_RECONFIGURE, SOURCE_USER
@@ -125,6 +151,9 @@ async def exercise(case):
             assert status._thermostat_type == ("single" if single else "range")
             assert status._prefs.away == 22 and not calls
             assert hass.states.is_state(status._mode, "暂停") and hass.states.is_state(status._ai, "仅本地")
+            # Keep the default weekday return outside this readback and actual-arrival test.
+            eta = (dt_util.utcnow() + timedelta(hours=4)).replace(microsecond=0)
+            await invoke(status._eta, "set_value", datetime=eta.isoformat())
             await invoke(status._mode, "select_option", option="自动")
             await invoke(status._departure, "press")
             assert len(calls) == 1 and calls[0][2][key] == 22, calls
@@ -144,6 +173,85 @@ async def exercise(case):
             await hass.async_block_till_done()
             await invoke(status._mode, "select_option", option="暂停")
             assert not status._trip and len(calls) == 2
+        elif case == "learning_restart":
+            entry, = entries.async_entries(DOMAIN)
+            status = await loaded(entry)
+            assert status._learning_mode == "adaptive" and status._generation == 1 and not calls
+            saved = await store.async_load()
+            assert saved["samples"] == 7 and len(saved["completed"]) == 6
+            assert hass.states.is_state(status._mode, "paused")
+            # Old records are still present, but the new generation cannot consult them.
+            await invoke(status._mode, "select_option", option="automatic")
+            eta = (dt_util.utcnow() + timedelta(minutes=120)).replace(microsecond=0)
+            await invoke(status._eta, "set_value", datetime=eta.isoformat())
+            await invoke(status._departure, "press")
+            attrs = hass.states.get(status.entity_id).attributes
+            assert attrs["heating_rate_samples"] == 0 and attrs["learning_status"] == "collecting"
+            assert attrs["standard_lead_minutes"] == 60 and attrs["adaptive_adjustment_minutes"] == 0
+            assert not calls
+        elif case in ("learning", "adaptive_start"):
+            result = await submit(await start(), DEVICES | {"preheat_cap": 25.5})
+            entry = result["result"]
+            status = await loaded(entry)
+            assert status._learning_mode == "standard"
+            options = entries.options
+
+            async def open_learning():
+                f = await options.async_init(entry.entry_id)
+                f = await options.async_configure(f["flow_id"], {})
+                f = await options.async_configure(f["flow_id"], {
+                    "start": "17:00:00", "switch": "22:00:00", "wake": "08:00:00",
+                    "first_priority": "living_room", "second_priority": "bedroom"})
+                assert f["step_id"] == "comfort"
+                values = {str(k): (k.description or {}).get("suggested_value") for k in f["data_schema"].schema}
+                assert values["learning_mode"] == status._learning_mode and not values.get("reset_learning")
+                return f, values
+
+            form, values = await open_learning()
+            for language in ("en", "zh-Hans"):
+                strings = await translation.async_get_translations(hass, language, "selector", {DOMAIN})
+                for mode in ("standard", "observe", "adaptive"):
+                    assert strings["component.bedroom_heat.selector.learning_mode.options." + mode]
+            done = await options.async_configure(form["flow_id"], values | {"learning_mode": "observe"})
+            assert done["type"] == "create_entry"
+            status = await loaded(entry)
+            assert status._learning_mode == "observe" and not calls
+            assert hass.states.get(status.entity_id).attributes["learning_mode"] == "observe"
+            form, values = await open_learning()
+            await invoke(status._mode, "select_option", option="automatic")
+            request = {**values, "learning_mode": "adaptive", "reset_learning": True}
+            blocked = await options.async_configure(form["flow_id"], request)
+            assert blocked["errors"]["base"] == "busy" and status._generation == 0
+            await invoke(status._mode, "select_option", option="paused")
+            saved = await store.async_load()
+            await store.async_save({**saved, "samples": 7, "completed": previous_runs(status)})
+            if case == "adaptive_start":
+                request["reset_learning"] = False
+            done = await options.async_configure(form["flow_id"], request)
+            assert done["type"] == "create_entry" and "reset_learning" not in entry.options
+            status = await loaded(entry)
+            assert status._generation == int(case == "learning") and status._learning_mode == "adaptive" and not calls
+            assert len(status._records.completed) == 6 and status._samples == 7
+            form, _ = await open_learning()
+            options.async_abort(form["flow_id"])
+            if case == "adaptive_start":
+                await invoke(status._mode, "select_option", option="automatic")
+                eta = (dt_util.utcnow() + timedelta(minutes=55)).replace(microsecond=0)
+                await invoke(status._eta, "set_value", datetime=eta.isoformat())
+                await invoke(status._departure, "press")
+                attrs = hass.states.get(status.entity_id).attributes
+                assert attrs["learning_status"] == "applied" and attrs["verified_predictions"] == 3
+                assert attrs["heating_rate_samples"] == 6 and attrs["heating_rate_c_per_hour"] == 2
+                assert attrs["standard_lead_minutes"] == 60 and attrs["suggested_lead_minutes"] == 50
+                assert attrs["adaptive_adjustment_minutes"] == -10 and not calls
+                assert not any(key in attrs for key in ("issued_at", "profile", "weather_adjustment"))
+                # Cross the adjusted boundary, while still earlier than an actual return.
+                eta -= timedelta(minutes=6)
+                await invoke(status._eta, "set_value", datetime=eta.isoformat())
+                assert len(calls) == 1 and calls[0][2]["target_temp_low"] == 24
+                saved = await store.async_load()
+                note = saved["observations"]["scheduled"]["conditions"]["adaptation"]
+                assert note["adjustment"] == -10 and not saved["trip"]["learn"]
         elif case == "fine_grid":
             attrs = {"min_temp": 7, "max_temp": 30, "target_temp_step": 0.25, "current_temperature": 23.1,
                      "supported_features": 1, "temperature": 24}
@@ -449,7 +557,9 @@ async def exercise(case):
             await invoke("input_select.bedroom_heat_control", "select_option", option="自动")
             await invoke("input_button.bedroom_heat_departure", "press")
             assert calls == [("climate", "set_temperature", {"entity_id": "climate.fixture", "temperature": 22})]
-            assert (await store.async_load())["bindings"]["thermostat_type"] == "single"
+            saved = await store.async_load()
+            assert saved["bindings"]["thermostat_type"] == "single"
+            assert saved["learning_mode"] == "observe" and saved["learning_generation"] == 2
         elif case in ("yaml_preferences", "yaml_localized"):
             assert (await start())["reason"] == "yaml_active" and not calls
             if case == "yaml_localized":
@@ -653,7 +763,8 @@ def run():
                   ("yaml", "migrate_humidifier"), ("preferences", "preferences_restart"),
                   ("preferences_guards",), ("yaml_preferences",), ("localized", "localized_restart"),
                   ("localized_upgrade",), ("yaml", "migrate_localized"), ("yaml_localized",),
-                  ("single", "single_restart"), ("grid_range",), ("fine_grid",), ("yaml_single",)):
+                  ("single", "single_restart"), ("grid_range",), ("fine_grid",), ("yaml_single",),
+                  ("learning", "learning_restart"), ("adaptive_start",)):
         with TemporaryDirectory(prefix="bedroom-ui-") as directory:
             dest = Path(directory)
             shutil.copytree(ROOT / "custom_components" / DOMAIN, dest / "custom_components" / DOMAIN)
@@ -666,7 +777,12 @@ def run():
                 if case in ("yaml", "rollback"):
                     helpers = example
                 elif case == "yaml_single":
-                    helpers = example + "\n    thermostat_type: single\n    preferences: {away: 22, home: 24}\n"
+                    helpers = example + """
+    thermostat_type: single
+    learning_mode: observe
+    learning_generation: 2
+    preferences: {away: 22, home: 24}
+"""
                 elif case in ("yaml_preferences", "yaml_localized"):
                     helpers = example + ("\n    localized_entities: true" if case == "yaml_localized" else "") + """
     preferences:

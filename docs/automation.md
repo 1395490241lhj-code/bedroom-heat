@@ -2,9 +2,9 @@
 
 [简体中文指南](../README.md) · [English guide](../README.en.md)
 
-`1.16.0b3` 是未发布候选版。新建图形配置默认开启「使用可翻译的实体状态」。升级旧条目或保留纯 YAML 配置时，原始值默认不变。已发布的 `1.15.0b2` 使用旧值。
+`1.16.0b4` 是未发布候选版。新建图形配置默认开启「使用可翻译的实体状态」。升级旧条目或保留纯 YAML 配置时，原始值默认不变。已发布的 `1.15.0b2` 使用旧值。
 
-The unpublished `1.16.0b3` candidate enables **Translate entity states** for new UI entries. Existing entries and pure YAML installations keep legacy values on upgrade. The published `1.15.0b2` uses legacy values.
+The unpublished `1.16.0b4` candidate enables **Translate entity states** for new UI entries. Existing entries and pure YAML installations keep legacy values on upgrade. The published `1.15.0b2` uses legacy values.
 
 ## 先检查实际值 · Check the raw state first
 
@@ -53,6 +53,25 @@ Measurements and recovery details appear when available. Treat a missing tempera
 查看[英文状态与属性全表](../custom_components/bedroom_heat/translations/en.json)和[中文全表](../custom_components/bedroom_heat/translations/zh-Hans.json)中的 `entity.sensor`。系统通知使用 HA 系统语言。旧记录和外部模型的原始解释保留原文。
 
 See `entity.sensor` in the [English](../custom_components/bedroom_heat/translations/en.json) and [Chinese](../custom_components/bedroom_heat/translations/zh-Hans.json) catalogs for all codes and labels. Notifications use the Home Assistant system language. Historical data and external explanations retain their original text.
+
+## 设备与预热属性 · Equipment and preheat attributes
+
+下表对应设备页的状态传感器。建议提前量是预计启动前的评估结果。「仅观察」模式的学习修正恒为零。触发自动化前先检查属性是否存在。
+
+The status sensor reports these values when applicable. A positive adjustment starts earlier. Observe only always applies zero adjustment. Check for missing attributes before using a value in an automation.
+
+| 旧式属性名 · Legacy attribute | 翻译模式 · Translated mode | 含义 · Meaning |
+| --- | --- | --- |
+| 恒温器设定方式 | `thermostat_type` | `single` 或 `range` |
+| 温度步长_°C | `target_step_c` | °C |
+| 预热学习模式 | `learning_mode` | `standard`, `observe`, `adaptive` |
+| 预热学习状态 | `learning_status` | `collecting`, `checking`, `ready`, `applied` 等 |
+| 标准提前_分钟 | `standard_lead_minutes` | Standard lead |
+| 建议提前_分钟 | `suggested_lead_minutes` | Suggested lead |
+| 学习修正_分钟 | `adaptive_adjustment_minutes` | Applied adjustment |
+| 有效升温样本 | `heating_rate_samples` | Valid samples |
+| 连续验证次数 | `verified_predictions` | Consecutive checks passed |
+| 卧室升温速度_°C每小时 | `heating_rate_c_per_hour` | °C/h |
 
 ## 切换与回退 · Switching and reverting
 

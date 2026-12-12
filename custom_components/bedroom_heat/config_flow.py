@@ -5,6 +5,7 @@ from homeassistant.helpers import selector
 from homeassistant.helpers.storage import Store
 
 from .config import vol
+from .learning import MODES
 from .policy import PREHEAT_CAP, TARGET, setpoint, supports_targets
 from .preferences import DAYS, PRIORITIES, RANGES, Preferences
 from .thermostat import Grid, detect
@@ -212,6 +213,7 @@ class HouseholdOptions(OptionsFlowWithReload):
             self._original = entry.options.get("preferences", {})
             self._draft = Preferences.parse(self._original, device_targets=True).as_dict()
             self._devices = entry.data
+            self._learning = (entry.options.get("learning_mode", "standard"), entry.options.get("learning_generation", 0))
         values = {day: value + ":00" for day, value in self._draft["returns"].items()}
         error = None
         if user_input is not None:
@@ -247,9 +249,13 @@ class HouseholdOptions(OptionsFlowWithReload):
     async def async_step_comfort(self, user_input=None):
         entry = self.config_entry
         values = {key: self._draft[key] for key in RANGES}
+        mode, generation = self._learning
+        reset = False
         error = None
         if user_input is not None:
             values.update(user_input)
+            mode = values.pop("learning_mode", mode)
+            reset = values.pop("reset_learning", False)
             try:
                 prefs = Preferences.parse({**self._draft, **values}, preheat_cap=entry.data["preheat_cap"],
                                           device_targets=True)
@@ -260,7 +266,9 @@ class HouseholdOptions(OptionsFlowWithReload):
                 runtime = getattr(entry, "runtime_data", None)
                 status = runtime.status if runtime else None
                 unit = self.hass.states.get(entry.data["thermostat"])
-                if entry.options.get("preferences", {}) != self._original or entry.data != self._devices:
+                current = (entry.options.get("learning_mode", "standard"), entry.options.get("learning_generation", 0))
+                if (entry.options.get("preferences", {}) != self._original or entry.data != self._devices
+                        or current != self._learning):
                     return self.async_abort(reason="changed")
                 if not status or not status.can_reconfigure() or pending(saved):
                     error = "busy"
@@ -272,11 +280,18 @@ class HouseholdOptions(OptionsFlowWithReload):
                     error = "device_limits"
                 else:
                     # Preserve controls changed on the device page while the form was open.
-                    return self.async_create_entry(title="", data={**entry.options, "preferences": prefs.as_dict()})
+                    options = {**entry.options, "preferences": prefs.as_dict(), "learning_mode": mode}
+                    if reset:
+                        options["learning_generation"] = generation + 1
+                    return self.async_create_entry(title="", data=options)
         if user_input is None:
             # Keep this form stable across retries. The live device is checked above at save.
             unit = self.hass.states.get(entry.data["thermostat"])
             grid = Grid.from_attrs(unit.attributes) if unit else None
             self._ranges = target_ranges(grid) if grid else None
         fields = number_fields({**RANGES, **(self._ranges or {})})
-        return self._form("comfort", fields, values, error)
+        fields[vol.Optional("learning_mode")] = selector.SelectSelector({
+            "options": list(MODES), "translation_key": "learning_mode", "mode": "dropdown",
+        })
+        fields[vol.Optional("reset_learning")] = selector.BooleanSelector()
+        return self._form("comfort", fields, {**values, "learning_mode": mode, "reset_learning": reset}, error)

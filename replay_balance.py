@@ -6,6 +6,7 @@ import sys
 
 from custom_components.bedroom_heat import night
 from custom_components.bedroom_heat.preferences import DEFAULTS, Preferences
+from custom_components.bedroom_heat.thermostat import Grid
 
 
 def bands(inputs):
@@ -65,9 +66,12 @@ def opportunities(reports):
             heat.observe(living, now, now, evening)
         if row.get("observe_only") or phase not in ("living_room", "bedroom"):
             continue
+        grid = Grid.from_attrs(row)
+        if grid is None:
+            continue
         target = heat.target(now, evening=evening, living=living, room=row.get("bedroom_c"),
                              low=row.get("heat_setpoint_c"), high=row.get("upper_bound_c"),
-                             wall=row.get("wall_c"))
+                             wall=row.get("wall_c"), grid=grid)
         if target is not None:
             heat.served = True
             yield now, phase, target

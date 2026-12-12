@@ -268,7 +268,7 @@ class HeatingObservation:
         return summary
 
 
-def _summary_time(run, field):
+def summary_time(run, field):
     """Finished summaries use offset-aware ISO strings."""
     try:
         moment = datetime.fromisoformat(run.get(field))
@@ -277,17 +277,17 @@ def _summary_time(run, field):
         return None
 
 
-def _recovery_outcome(run):
+def recovery_outcome(run, *, target=None):
     """Return a measured duration, right-censoring, or unavailable evidence."""
     missing = ("missing", None)
     home = (run.get("conditions") or {}).get("home_c", DEFAULTS.home)
     if (run.get("recovery_clean") is not True or run.get("interrupted") is not False
-            or run.get("source") != "scheduled" or run.get("target") != home):
+            or run.get("source") != "scheduled" or run.get("target") != (home if target is None else target)):
         return missing
-    ack = _summary_time(run, "readback_at")
-    baseline = _summary_time(run, "start_room_at")
-    start = _summary_time(run, "started_at")
-    end = _summary_time(run, "ended_at")
+    ack = summary_time(run, "readback_at")
+    baseline = summary_time(run, "start_room_at")
+    start = summary_time(run, "started_at")
+    end = summary_time(run, "ended_at")
     if (None in (start, ack, baseline, end) or not start <= ack <= end
             or not _finite(run.get("start_room")) or abs(baseline - ack) > MAX_AGE):
         return missing
@@ -295,7 +295,7 @@ def _recovery_outcome(run):
     if status == "not_reached" and run.get("coverage_gap") is False:
         return "censored", None
     custom = run.get("room_goal_c", 23.5) != 23.5
-    crossing = _summary_time(run, "first_goal_at" if custom else "first_23_5_at")
+    crossing = summary_time(run, "first_goal_at" if custom else "first_23_5_at")
     gap = run.get("gap_at_first_goal" if custom else "gap_at_first_23_5")
     if gap is None:  # Older summaries only recorded gaps over the whole run.
         gap = run.get("coverage_gap")
@@ -321,7 +321,7 @@ def recovery_forecast(history, *, instance_id, band, requested_at, home=DEFAULTS
                 or conditions.get("away_c", DEFAULTS.away) != away):
             continue
         key = run.get("instance_id")
-        end = _summary_time(run, "ended_at")
+        end = summary_time(run, "ended_at")
         if not key or key == instance_id or end is None or end >= requested_at:
             continue
         if key not in prior or end > prior[key][0]:
@@ -330,7 +330,7 @@ def recovery_forecast(history, *, instance_id, band, requested_at, home=DEFAULTS
     measured = []
     censored = 0
     for _, run in recent:
-        outcome, minutes = _recovery_outcome(run)
+        outcome, minutes = recovery_outcome(run)
         if outcome == "measured":
             measured.append(minutes)
         elif outcome == "censored":
@@ -348,11 +348,11 @@ def recovery_forecast(history, *, instance_id, band, requested_at, home=DEFAULTS
 def recovery_error_minutes(snapshot, summary):
     """Score only the original prospective snapshot against its own measurable run."""
     forecast = snapshot.get("forecast_minutes")
-    issued = _summary_time(snapshot, "requested_at")
-    start = _summary_time(summary, "started_at")
+    issued = summary_time(snapshot, "requested_at")
+    start = summary_time(summary, "started_at")
     if (not _finite(forecast) or forecast < 0 or issued is None or start is None or issued > start
             or snapshot.get("instance_id") != summary.get("instance_id")
             or snapshot.get("band") != summary.get("band")):
         return None
-    _, actual = _recovery_outcome(summary)
+    _, actual = recovery_outcome(summary)
     return abs(actual - forecast) if actual is not None else None

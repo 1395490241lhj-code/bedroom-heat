@@ -35,6 +35,11 @@ sensor:
     weather: weather.example_home
     # erv_switch: switch.example_ventilation
 
+    # Optional starting in 1.16.0b4. Standard keeps the original timing.
+    # Choose standard, observe or adaptive. Increase the generation after moving the sensor.
+    # learning_mode: observe
+    # learning_generation: 0
+
     # Optional starting in 1.16.0b2. Translate the status sensor and use stable state codes.
     # YAML input_select options above must keep their original values in either mode.
     # localized_entities: true
