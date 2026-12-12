@@ -10,6 +10,7 @@
           "living_sensor": "Living room temperature",
           "weather": "Weather",
           "erv_switch": "Ventilation switch",
+          "humidifier": "Humidifier",
           "preheat_cap": "Return preheat ceiling",
           "reuse_helpers": "Keep the five legacy YAML helpers"
         },
@@ -17,6 +18,7 @@
           "thermostat": "Heating requires a current temperature and both target bounds.",
           "living_sensor": "Without this reading the controller cannot detect an overheated living room.",
           "erv_switch": "Only select ventilation equipment that this controller may switch on and off.",
+          "humidifier": "Optional. In cold weather the target is lowered to keep windows free of condensation. Requires weather. Starts off (关闭).",
           "preheat_cap": "Limits return preheating only. Night and cold protection limits stay the same.",
           "reuse_helpers": "For migration only. Preserve existing buttons, selectors, return time and Apple Home automations."
         }
@@ -30,12 +32,14 @@
           "living_sensor": "Living room temperature",
           "weather": "Weather",
           "erv_switch": "Ventilation switch",
+          "humidifier": "Humidifier",
           "preheat_cap": "Return preheat ceiling"
         },
         "data_description": {
           "thermostat": "Heating requires a current temperature and both target bounds.",
           "living_sensor": "Without this reading the controller cannot detect an overheated living room.",
           "erv_switch": "Only select ventilation equipment that this controller may switch on and off.",
+          "humidifier": "Optional. In cold weather the target is lowered to keep windows free of condensation. Requires weather. Starts off (关闭).",
           "preheat_cap": "Limits return preheating only. Night and cold protection limits stay the same."
         }
       }
@@ -49,7 +53,8 @@
       "invalid_cap": "Select 24 to 25.5 °C in 0.5 °C steps.",
       "busy": "Finish pending operations in the original installation, then pause control and select local only.",
       "helpers": "Keep all five YAML helpers available, with control paused and AI set to local only.",
-      "mapping_conflict": "Use the original devices to migrate. Change them later using Reconfigure."
+      "mapping_conflict": "Use the original devices to migrate. Change them later using Reconfigure.",
+      "needs_weather": "Select a weather entity to use the humidifier."
     },
     "abort": {
       "yaml_active": "The YAML controller is active. Keep it or follow the migration guide to remove only the sensor platform and restart.",

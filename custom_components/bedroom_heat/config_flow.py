@@ -8,7 +8,7 @@ from .policy import PREHEAT_CAP, TARGET, complete_range, setpoint
 from .settings import DOMAIN, bindings, check_store, legacy_ready, pending
 
 DOMAINS = {"thermostat": "climate", "bedroom_sensor": "sensor", "living_sensor": "sensor",
-           "weather": "weather", "erv_switch": "switch"}
+           "weather": "weather", "erv_switch": "switch", "humidifier": "humidifier"}
 
 
 def fields(new):
@@ -23,13 +23,15 @@ def fields(new):
     return vol.Schema(schema)
 
 
-def validate(hass, data):
+def validate(hass, data, previous=None):
     errors = {}
     if hass.config.units.temperature_unit != "°C":
         return {"base": "metric"}
     for key, domain in DOMAINS.items():
         if key not in data:
             continue
+        if key == "humidifier" and previous and previous.get(key) == data[key]:
+            continue  # An unchanged humidifier may be offline while other settings change.
         state = hass.states.get(data[key])
         if (not state or not data[key].startswith(domain + ".")
                 or state.state in ("unknown", "unavailable") or state.attributes.get("restored")):
@@ -46,6 +48,8 @@ def validate(hass, data):
             if ((state.state != "heat" and "heat" not in attrs.get("hvac_modes", []))
                     or not complete_range(attrs) or setpoint(attrs.get("current_temperature")) is None):
                 errors[key] = "range"
+    if "humidifier" in data and "weather" not in data:
+        errors["humidifier"] = "needs_weather"
     if data.get("living_sensor") == data["bedroom_sensor"]:
         errors["living_sensor"] = "duplicate"
     if data.get("preheat_cap") not in (24, 24.5, 25, 25.5):
@@ -72,7 +76,7 @@ class BedroomHeatFlow(ConfigFlow, domain=DOMAIN):
             data = {k: v for k, v in data.items() if v is not None and v != ""}
             if entry:
                 data["reuse_helpers"] = entry.data.get("reuse_helpers", False)
-            errors = validate(self.hass, data)
+            errors = validate(self.hass, data, entry.data if entry else None)
             if not errors:
                 saved = await Store(self.hass, 1, "bedroom_heat.trip").async_load() or {}
                 runtime = getattr(entry, "runtime_data", None)

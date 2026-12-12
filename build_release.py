@@ -51,7 +51,8 @@ def check_metadata(files):
     for language in ("en", "zh-Hans"):
         config = json.loads(files[f"translations/{language}.json"])["config"]
         for step in ("user", "reconfigure"):
-            keys = {"thermostat", "bedroom_sensor", "living_sensor", "weather", "erv_switch", "preheat_cap"}
+            keys = {"thermostat", "bedroom_sensor", "living_sensor", "weather", "erv_switch", "humidifier",
+                    "preheat_cap"}
             if step == "user":
                 keys.add("reuse_helpers")
             if set(config["step"][step]["data"]) != keys:

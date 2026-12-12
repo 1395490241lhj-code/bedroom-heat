@@ -11,6 +11,8 @@ DOMAIN = "bedroom_heat"
 ROOT = Path(__file__).resolve().parent
 DEVICES = {"thermostat": "climate.fixture", "bedroom_sensor": "sensor.bedroom"}
 SETTINGS = {**DEVICES, "living_sensor": "sensor.living", "preheat_cap": 25.5}
+HUMIDIFIER = {"humidity": 55, "current_humidity": 50, "mode": "auto", "min_humidity": 1, "max_humidity": 70,
+              "available_modes": ["auto", "sleep", "manual_1", "manual_2", "manual_3", "manual_4", "manual_5"]}
 BASE = """homeassistant:
   name: Fixture
   latitude: 0
@@ -109,6 +111,8 @@ async def exercise(case):
             hass.states.async_set("input_select.bedroom_heat_control", "自动")
             hass.states.async_set("input_select.bedroom_heat_ai", "Claude")
             hass.states.async_set("select.bedroom_heat_control", "自动")
+            hass.states.async_set("humidifier.fixture", "on", HUMIDIFIER)
+            hass.states.async_set("weather.fixture", "cloudy", {"temperature": -10.0, "temperature_unit": "°C"})
             form = await start()
             assert form["type"] == "form" and form["step_id"] == "user"
             for change, field in (({"living_sensor": "sensor.bedroom"}, "living_sensor"),
@@ -117,6 +121,10 @@ async def exercise(case):
                                   ({"reuse_helpers": True}, "base")):
                 form = await submit(form, SETTINGS | change)
                 assert field in form["errors"], form
+            form = await submit(form, SETTINGS | {"humidifier": "humidifier.fixture"})
+            assert form["errors"]["humidifier"] == "needs_weather", form
+            form = await submit(form, SETTINGS | {"weather": "weather.fixture", "humidifier": "humidifier.missing"})
+            assert form["errors"]["humidifier"] == "unavailable", form
             for snapshot in ({"night_session": {"writes": {"low": 25}}},
                              {"night_erv": {"want": "off"}, "bindings": {**DEVICES, "erv_switch": None}},
                              {"bindings": {**DEVICES, "thermostat": "climate.other", "erv_switch": None}}):
@@ -138,6 +146,9 @@ async def exercise(case):
                 texts = await translation.async_get_translations(hass, language, "config", {DOMAIN})
                 assert texts["component.bedroom_heat.config.step.user.data.thermostat"]
                 assert texts["component.bedroom_heat.config.error.busy"]
+                assert texts["component.bedroom_heat.config.step.user.data.humidifier"]
+                assert texts["component.bedroom_heat.config.step.reconfigure.data.humidifier"]
+                assert texts["component.bedroom_heat.config.error.needs_weather"]
             # A renamed entity keeps its role, while the old ID can be occupied by a stranger.
             old_id = status._mode
             entity_registry.async_get(hass).async_update_entity(old_id, new_entity_id="select.fixture_mode")
