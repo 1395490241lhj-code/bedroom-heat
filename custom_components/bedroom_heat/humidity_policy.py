@@ -31,6 +31,13 @@ def dew_limit(outside_c, window):
     return 100 * _vapour(glass) / _vapour(INSIDE)
 
 
+def correction(value):
+    """A stored owner correction, or 0 when it is not a whole number in range."""
+    if type(value) in (int, float) and CORRECTION[0] <= value <= CORRECTION[1] and value == int(value):
+        return int(value)
+    return 0
+
+
 def cold_cap(outside_c, window, correction=0):
     correction = min(max(correction, CORRECTION[0]), CORRECTION[1])
     return max(0, STEP * floor((dew_limit(outside_c, window) - MARGIN + correction) / STEP))

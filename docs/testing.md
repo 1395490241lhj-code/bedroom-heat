@@ -40,6 +40,7 @@ python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 | `marketplace` | 使用 HA 2026.11.3 内置的商店代码检查目录识别、提取结果和清单 |
 | `arrival` | 第一人到家、状态交接、客厅连续上报和卧室达标时收热 |
 | `cold` | 低温保护、读数失效、手动操作、设备断开与恢复 |
+| `humidifier` | 加湿器冷天封顶、主人改动让出、迟到和缺失的回显、仅记录、设备离开自动、设备缺失、重启、°F 天气、设备范围、调用中卸载 |
 
 [运行脚本](../verify_ha.py) 将组件、测试、示例和研究脚本打包后通过标准输入传给容器。Docker 使用 `--pull never`、`--network none` 和 `--rm`。`/config`、`/src`、`/tmp` 与 `/evidence` 都在容器内存中。它不挂载家庭目录，不使用生产密钥，退出后不保留容器内的文件。
 

@@ -39,6 +39,28 @@
 
 云端只提供结构化建议。本地检查可用风档、半度步进、设定上下限以及手动接管情况。服务不可用时，预热遵循本地时刻，夜间使用本地规则。选择云端服务可能把温度、时间和居住状态发给其他已配置的备用服务商。
 
+## 加湿器冷天封顶
+
+图形配置选了加湿器和天气后，设备页多出「加湿器调节」「窗户类型」「冷天上限修正」三个控件和「加湿器调节状态」。「加湿器调节」新装为「关闭」，不读也不写。「仅记录」照常计算并记日志，不发指令。「自动」还要求「温控模式」为「自动」才会写入。纯 YAML 安装没有这项功能。
+
+冷天上限按窗户玻璃中部的结露点估算：
+
+- 玻璃内表面温度 t = 22 − U × 0.125 × (22 − 室外温度)。老式双层 U = 2.8，Low-E U = 1.6。
+- 结露上限 = 100 × p(t) / p(22)。p 是 Magnus 饱和水汽压，p(t) = 6.112 × exp(17.62t / (243.12 + t))。
+- 冷天上限 = 结露上限 − 5，加上修正（−20 至 +5），再向下取整到 5%，最低 0%。
+
+| 室外温度 | 5°C | 0°C | −5°C | −10°C | −15°C | −20°C | −25°C | −30°C | −35°C |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 老式双层 | 60% | 55% | 50% | 40% | 35% | 30% | 25% | 25% | 20% |
+| Low-E | 75% | 70% | 65% | 60% | 55% | 50% | 50% | 45% | 40% |
+
+- 写入的目标是主人的值和冷天上限中较低的一个，再限制在设备允许的范围内。只压低，不会高于主人设的值。上限回升后恢复主人的值。
+- 天气只接受摄氏度，且 2 小时内有新读数。没有新读数时沿用上次的上限，最多 12 小时，之后按不超过 45% 封顶。从没读到有效天气时按 45%。
+- 回暖时多等 1°C 再抬高上限，避免在边界上来回调整。
+- 主人在加湿器上改了目标，让出 30 分钟，新值成为主人的值。加湿器关机或离开自动模式后，要回到自动满 30 分钟才再调整。
+- 两次写入至少间隔 10 分钟。2 分钟内没有回显就重发一次，仍不成功就停止，直到目标变化。成功只看设备读回，不看调用结果。
+- 状态和最近 1000 条记录存在 `.storage/bedroom_heat.humidifier`。目标、上限、主人的值、原因、提示或开关变化时追加一条。表中数值是估算，第一个冷天应按窗户实况校准修正值。
+
 ## 开发入口
 
 | 改动方向 | 代码 | 验证入口 |
@@ -47,5 +69,6 @@
 | 上报、调度、设备写入和恢复 | [sensor.py](../custom_components/bedroom_heat/sensor.py) | [夜间控制](../test_night_control.py)、[控制权冲突](../test_control_races.py) |
 | 预热、到家、低温保护 | [policy.py](../custom_components/bedroom_heat/policy.py)、[presence.py](../custom_components/bedroom_heat/presence.py)、[boost.py](../custom_components/bedroom_heat/boost.py) | [到家与均衡](../test_arrival_ha.py)、[低温场景](../test_cold_ha.py) |
 | 状态证据和预测 | [observations.py](../custom_components/bedroom_heat/observations.py)、[records.py](../custom_components/bedroom_heat/records.py) | [观测](../test_observations.py)、[回放](../test_replay_balance.py) |
+| 加湿器冷天封顶 | [humidity_policy.py](../custom_components/bedroom_heat/humidity_policy.py)、[humidifier_core.py](../custom_components/bedroom_heat/humidifier_core.py)、[humidifier_control.py](../custom_components/bedroom_heat/humidifier_control.py) | [冷天上限](../test_humidity_policy.py)、[归属与重试](../test_humidifier_core.py)、[容器场景](../test_humidifier_ha.py) |
 
 后续验证建议分别统计傍晚客厅超温分钟、卧室低于 22°C 的分钟、到家欠温、夜间指令反转次数和未确认命令。应按室外天气、传感器位置、通风条件分组比较。没有独立的压缩机或用电数据时，不能由这些读数计算节电量。

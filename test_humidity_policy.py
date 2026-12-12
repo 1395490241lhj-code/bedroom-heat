@@ -1,7 +1,8 @@
 """Standalone offline checks: python3 -B -m unittest test_humidity_policy."""
 import unittest
 
-from custom_components.bedroom_heat.humidity_policy import Cap, capped_target, cold_cap, dew_limit, next_cap
+from custom_components.bedroom_heat.humidity_policy import (Cap, capped_target, cold_cap, correction, dew_limit,
+                                                            next_cap)
 
 OLD, LOW_E = "老式双层", "Low-E"
 TEMPS = (5, 0, -5, -10, -15, -20, -25, -30, -35)
@@ -43,6 +44,12 @@ class ColdCapTests(unittest.TestCase):
         self.assertEqual(capped_target(55, 50, 1, 70), 50)
         self.assertEqual(capped_target(40, 55, 1, 70), 40)
         self.assertEqual(capped_target(55, 20, 30, 70), 30)
+
+
+    def test_stored_correction_must_be_a_whole_number_in_range(self):
+        self.assertEqual([correction(v) for v in (-5, -5.0, 5, -20)], [-5, -5, 5, -20])
+        for bad in (-5.5, 6, -21, True, "1", None, float("nan"), float("inf")):
+            self.assertEqual(correction(bad), 0)
 
 
 if __name__ == "__main__":

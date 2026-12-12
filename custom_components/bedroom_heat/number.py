@@ -2,15 +2,7 @@
 from homeassistant.components.number import NumberEntity, NumberMode
 
 from .controls import Control
-
-LOW, HIGH = -20, 5
-
-
-def correction(value):
-    """A stored correction, or 0 when it is not a whole number in range."""
-    if type(value) in (int, float) and LOW <= value <= HIGH and value == int(value):
-        return int(value)
-    return 0
+from .humidity_policy import CORRECTION, correction
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -19,8 +11,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 
 class CapCorrection(Control, NumberEntity):
-    _attr_native_min_value = LOW
-    _attr_native_max_value = HIGH
+    _attr_native_min_value, _attr_native_max_value = CORRECTION
     _attr_native_step = 1
     _attr_native_unit_of_measurement = "%"
     _attr_mode = NumberMode.BOX

@@ -80,6 +80,12 @@ async def async_setup_entry(hass, entry, async_add_entities):
     )
     runtime.status = status
     async_add_entities([status])
+    if config.get("humidifier"):
+        # Imported here so the offline sensor test doubles need no humidifier stubs. The heating
+        # status is added first, and this constructor does nothing that can fail.
+        from .humidifier_control import HumidifierStatus
+        runtime.humidifier_status = HumidifierStatus(entry, controls["control"])
+        async_add_entities([runtime.humidifier_status])
 
 
 class HeatingStatus(SensorEntity):
