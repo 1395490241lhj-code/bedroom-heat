@@ -16,7 +16,7 @@ SETTINGS = {"thermostat": "climate.fixture", "bedroom_sensor": "sensor.bedroom",
             "weather": W, "humidifier": H}
 COLD = {"temperature": -10.0, "temperature_unit": "°C"}  # 老式双层 gives a 40 % cap.
 CASES = ("cold", "owner", "late_echo", "no_echo", "record_only", "manual", "missing", "restart",
-         "fahrenheit", "device_range", "unload_during_call")
+         "fahrenheit", "device_range", "unload_during_call", "periodic_save")
 M = 60
 BASE = """homeassistant:
   name: Fixture
@@ -33,6 +33,7 @@ async def exercise(case):
     from homeassistant import bootstrap
     from homeassistant.config_entries import ConfigEntryState, SOURCE_USER
     from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.helpers.storage import Store
     from homeassistant.runner import RuntimeConfig
     from homeassistant.util import dt as dt_util
 
@@ -208,6 +209,12 @@ async def exercise(case):
                 assert await hass.config_entries.async_unload(entry.entry_id)
             await asyncio.gather(task, return_exceptions=True)
             assert task.done() and calls == [40], calls
+        elif case == "periodic_save":
+            await cold()
+            first = (await Store(hass, 1, "bedroom_heat.humidifier").async_load())["state"]["cap"]["at"]
+            await settle(21 * M)  # Steady: only the cap's timestamp moves.
+            later = (await Store(hass, 1, "bedroom_heat.humidifier").async_load())["state"]["cap"]["at"]
+            assert later - first >= 10 * M, (first, later)
         else:
             raise ValueError(case)
     finally:

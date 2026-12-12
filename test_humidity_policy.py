@@ -46,6 +46,15 @@ class ColdCapTests(unittest.TestCase):
         self.assertEqual(capped_target(55, 20, 30, 70), 30)
 
 
+    def test_a_settings_change_applies_at_once_even_when_it_raises_the_cap(self):
+        state, cap, _ = next_cap(None, -5.0, 0, 0, OLD, -5)
+        self.assertEqual(cap, 45)
+        self.assertEqual(next_cap(state, -5.0, 60, 60, OLD, 0)[1], 50)          # correction raised
+        self.assertEqual(next_cap(state, -5.0, 60, 60, LOW_E, -5)[1], 60)       # window changed
+        kept, cap, why = next_cap(state, None, None, H, OLD, 0)                  # stale weather
+        self.assertEqual((cap, why, kept.at), (50, "kept", 0))
+        self.assertEqual(next_cap(state, None, None, 13 * H, OLD, 5)[1:], (45, "fallback"))
+
     def test_stored_correction_must_be_a_whole_number_in_range(self):
         self.assertEqual([correction(v) for v in (-5, -5.0, 5, -20)], [-5, -5, 5, -20])
         for bad in (-5.5, 6, -21, True, "1", None, float("nan"), float("inf")):

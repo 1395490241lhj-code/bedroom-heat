@@ -1,5 +1,5 @@
 """Pure cold-weather humidity cap. Temperatures are degrees Celsius, humidity is % RH."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import exp, floor, inf
 
 
@@ -47,17 +47,28 @@ def cold_cap(outside_c, window, correction=0):
 class Cap:
     value: int
     at: float  # When it was computed from a fresh reading.
+    # The reading and settings behind the value. A settings change applies at once, not as warming.
+    outside: float | None = field(default=None, compare=False)
+    window: str | None = field(default=None, compare=False)
+    correction: int | None = field(default=None, compare=False)
+
+    def same_settings(self, window, correction):
+        # A cap without a recorded basis counts as unchanged.
+        return self.window is None or (self.window, self.correction) == (window, correction)
 
 
 def next_cap(prev, outside_c, reported_at, now, window, correction):
     """Return (state to keep, cap to use now, reason: fresh|kept|fallback|missing)."""
     if _number(outside_c) and _number(reported_at) and 0 <= now - reported_at <= FRESH_S:
         cap = cold_cap(outside_c, window, correction)
-        if prev is not None and cap > prev.value:
+        if prev is not None and cap > prev.value and prev.same_settings(window, correction):
             # Warming needs one more degree before the cap rises.
             cap = max(prev.value, cold_cap(outside_c - 1, window, correction))
-        return Cap(cap, now), cap, "fresh"
+        return Cap(cap, now, outside_c, window, correction), cap, "fresh"
     if prev is not None:
+        if not prev.same_settings(window, correction) and _number(prev.outside):
+            # Recompute the kept cap from the last good reading with the new settings.
+            prev = Cap(cold_cap(prev.outside, window, correction), prev.at, prev.outside, window, correction)
         if now - prev.at <= KEEP_S:
             return prev, prev.value, "kept"
         return prev, min(prev.value, COMFORT_FLOOR), "fallback"

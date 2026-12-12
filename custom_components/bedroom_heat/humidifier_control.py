@@ -21,6 +21,7 @@ _LOGGER = logging.getLogger(__name__)
 STORE_KEY = "bedroom_heat.humidifier"
 MAX_LOG = 1000
 CALL_TIMEOUT = 40  # seconds; the device wrapper itself waits up to 35 s for its echo
+SAVE_EVERY_S = 600  # While only the cap's timestamp moves, save at most this often.
 CAP_REASONS = {"fresh": "室外实测", "kept": "沿用上次实测", "fallback": "天气过久未更新，按 45% 封顶",
                "missing": "没有可用的室外温度，按 45% 封顶"}
 NOTES = {"below_floor": "冷天上限低于 45%，室内会偏干。",
@@ -61,6 +62,7 @@ class HumidifierStatus(SensorEntity):
         self._ready = False
         self._task = None
         self._store = None
+        self._saved_at = -inf
         self.core = None
         self.log = []
 
@@ -108,6 +110,7 @@ class HumidifierStatus(SensorEntity):
         return {"state": self.core.to_dict(), "log": self.log[-MAX_LOG:]}
 
     async def _save(self):
+        self._saved_at = self._now()
         await self._store.async_save(self._data())
 
     def _settings(self):
@@ -201,9 +204,8 @@ class HumidifierStatus(SensorEntity):
             self.log.append(row)
             del self.log[:-MAX_LOG]
             await self._save()
-        elif self.core.to_dict() != before:
-            # Only the cap's timestamp moves while nothing else changes: a late write is enough.
-            self._store.async_delay_save(self._data, 600)
+        elif self.core.to_dict() != before and now - self._saved_at >= SAVE_EVERY_S:
+            await self._save()  # Only the cap's timestamp moved: a save every 10 minutes is enough.
         self._show(decision, row, cap, cap_reason, outside, window, offset, notes, writable)
 
     async def _send(self, decision, reading, row, now):

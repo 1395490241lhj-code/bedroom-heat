@@ -166,6 +166,12 @@ class OwnershipTests(unittest.TestCase):
         core.start(r(50), 15 * M + 1)
         self.assertEqual(core.owner, 50)
 
+    def test_the_reading_and_settings_behind_the_cap_survive_a_restart(self):
+        core = running()
+        core.cap = Cap(45, 0, -5.0, "老式双层", -5)
+        again = HumidifierCore("humidifier.a", core.to_dict()).cap
+        self.assertEqual((again.outside, again.window, again.correction), (-5.0, "老式双层", -5))
+
     def test_corrupt_saved_state_starts_empty(self):
         saved = running().to_dict()
         saved["sent"] = {"value": "50", "at": 0, "attempts": 1}

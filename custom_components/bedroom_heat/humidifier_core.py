@@ -86,7 +86,11 @@ class HumidifierCore:
             sent = {"value": _int(sent["value"]), "at": _time(sent["at"]), "attempts": _int(sent["attempts"])}
         cap = saved["cap"]
         if cap is not None:
-            cap = Cap(_int(cap["value"]), _time(cap["at"]))
+            window = cap.get("window")
+            if window is not None and not isinstance(window, str):
+                raise ValueError(window)
+            cap = Cap(_int(cap["value"]), _time(cap["at"]), _maybe(_time, cap.get("outside")), window,
+                      _maybe(_int, cap.get("correction")))
         self.monitoring = _flag(saved["monitoring"])
         self.owner = _maybe(_int, saved["owner"])
         self.last_seen = _maybe(_int, saved["last_seen"])
@@ -115,7 +119,9 @@ class HumidifierCore:
             "hold_until": self.hold_until,
             "left_auto": self.left_auto,
             "auto_since": self.auto_since,
-            "cap": None if self.cap is None else {"value": self.cap.value, "at": self.cap.at},
+            "cap": None if self.cap is None else {
+                "value": self.cap.value, "at": self.cap.at, "outside": self.cap.outside,
+                "window": self.cap.window, "correction": self.cap.correction},
         }
 
     def _gate(self, reading, now):
