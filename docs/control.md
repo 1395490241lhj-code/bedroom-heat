@@ -8,7 +8,7 @@
 
 ## 家庭偏好
 
-`1.16.0b1` 候选版的图形配置和 [YAML](../bedroom_heat.example.yaml) 使用相同的校验规则。以下各节的时刻、目标和让出时长均以默认值为例。已发布的 `1.15.0b2` 沿用这些默认值。
+从 `1.16.0b1` 开始，图形配置和 [YAML](../bedroom_heat.example.yaml) 使用相同的校验规则。以下各节的时刻、目标和让出时长均以默认值为例。已发布的 `1.15.0b2` 沿用这些默认值。
 
 | 设置 | 默认 | 可调整范围 |
 | --- | --- | --- |
@@ -85,6 +85,7 @@
 
 | 改动方向 | 代码 | 验证入口 |
 | --- | --- | --- |
+| 双语状态、操作值和旧记录显示 | [presentation.py](../custom_components/bedroom_heat/presentation.py)、[settings.py](../custom_components/bedroom_heat/settings.py) | [中英文契约](../test_localization.py)、[配置与切换](../verify_config_flow.py) |
 | 时间段、温度阈值、提示与趋势 | [night.py](../custom_components/bedroom_heat/night.py) | [夜间规则](../test_night.py)、[持续偏热](../test_living_balance.py) |
 | 上报、调度、设备写入和恢复 | [sensor.py](../custom_components/bedroom_heat/sensor.py) | [夜间控制](../test_night_control.py)、[控制权冲突](../test_control_races.py) |
 | 预热、到家、低温保护 | [policy.py](../custom_components/bedroom_heat/policy.py)、[presence.py](../custom_components/bedroom_heat/presence.py)、[boost.py](../custom_components/bedroom_heat/boost.py) | [到家与均衡](../test_arrival_ha.py)、[低温场景](../test_cold_ha.py) |

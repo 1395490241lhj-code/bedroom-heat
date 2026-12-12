@@ -17,8 +17,8 @@ python3 -B -m unittest test_preferences test_night test_night_control test_livin
 ```sh
 mkdir -p dist
 git archive --format=zip --prefix=bedroom-heat/ -o dist/source.zip HEAD
-python3 -B build_release.py --version 1.16.0b1 --source-archive dist/source.zip
-(cd dist/1.16.0b1 && shasum -a 256 -c SHA256SUMS)
+python3 -B build_release.py --version 1.16.0b2 --source-archive dist/source.zip
+(cd dist/1.16.0b2 && shasum -a 256 -c SHA256SUMS)
 ```
 
 同一目录只允许重复生成完全相同的 ZIP 和校验值。构建已提交版本时传入 Git 源码归档，脚本会核对集成目录的全部文件，防止商店多装或少装。开发期间可省略源码归档并通过 `--output` 指定单独的目录。
@@ -30,7 +30,7 @@ python3 -B build_release.py --version 1.16.0b1 --source-archive dist/source.zip
 先在本机准备好与目标系统对应的 Home Assistant Docker 镜像。从 `docker image ls` 中选取本地名称、标签或镜像 ID。以下命令使用 shell 变量 `HA_IMAGE` 指定该镜像。
 
 ```sh
-python3 -B verify_ha.py --image "${HA_IMAGE}" --package dist/1.16.0b1/bedroom_heat.zip --source-archive dist/source.zip
+python3 -B verify_ha.py --image "${HA_IMAGE}" --package dist/1.16.0b2/bedroom_heat.zip --source-archive dist/source.zip
 python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 ```
 
@@ -40,17 +40,23 @@ python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 | --- | --- |
 | `unit` | 单元测试、控制权冲突、离线回放与预测 |
 | `startup` | 加载集成、注册辅助实体、模拟 AI 路由、重启后恢复原行程 |
-| `config` | 全新配置、翻译、重命名、重配、行程重启、旧 YAML 迁移和回退、每周时间表、跨午夜、偏好保存与取消、设备变更和恢复冲突 |
+| `config` | 全新配置、英文和简体中文、通知原设定与风档、旧条目切换与恢复、重命名、重配、行程重启、旧 YAML 迁移和回退、每周时间表、跨午夜、偏好保存与取消、设备变更和恢复冲突 |
 | `marketplace` | 使用 HA 2026.11.3 内置的商店代码检查目录识别、提取结果和清单。传入源码归档时对照真实的 Git 文件树 |
 | `arrival` | 第一人到家、状态交接、客厅连续上报和卧室达标时收热 |
 | `cold` | 低温保护、读数失效、手动操作、设备断开与恢复 |
-| `humidifier` | 加湿器冷天封顶、主人改动让出、迟到和缺失的回显、仅记录、设备离开自动、设备缺失、重启、°F 天气、设备范围、调用中卸载、定期存盘 |
+| `humidifier` | 在原值和翻译模式下分别验证冷天封顶、主人改动让出、迟到和缺失的回显、仅记录、设备离开自动、设备缺失、重启、°F 天气、设备范围、调用中卸载、定期存盘 |
 
 [运行脚本](../verify_ha.py) 将组件、测试、示例、研究脚本及可选的 Git 源码归档打包后通过标准输入传给容器。Docker 使用 `--pull never`、`--network none` 和 `--rm`。`/config`、`/src`、`/tmp` 与 `/evidence` 都在容器内存中。它不挂载家庭目录，不使用生产密钥，退出后不保留容器内的文件。
 
 完整流程使用 HA `2026.11.3`，其中 Marketplace 验证使用该版本的内部接口。测试 HA `2026.10.4` 时跳过尚不存在的 Marketplace，使用 `--only unit startup config arrival cold`。配置流测试通过 HA 的流管理器提交合成数据。测试不连接 GitHub、真实设备或云模型，不能替代用户在真实界面的安装确认。
 
 历史基线 1.14.0b1 在 Home Assistant `2027.1.0.dev202612010222` 上的完整检查覆盖 332 项单元测试、启动与重启、20 个到家与均衡场景及 21 个低温场景。其他版本请用目标镜像复测。离线运行时，Analytics 或 Marketplace 可能报告联网初始化失败。请逐项检查组结果、退出码和异常来源。平台加载异常、断言失败、超时和未完成的场景都需要排查。
+
+## 翻译与升级回归
+
+运行 `python3 -B -m unittest test_localization test_release` 检查两种语言的状态码、属性、选择器、设备恢复信息和表单占位符。修改温控或加湿器状态时，同步检查 [中英文取值](automation.md)、[状态转换](../custom_components/bedroom_heat/presentation.py) 和两份语言文件。英文文件必须与 `strings.json` 逐字节相同。
+
+在隔离的 HA 中运行 `config` 组可验证控件默认值、系统语言更改、状态回读、重配时的控制权检查、YAML 混合迁移及自定义 ID。该组模拟不含显示选项的旧条目。验证跨版本升级时，另用原版安装包创建带行程的合成实例，保留该实例的配置与存储，替换完整组件目录后启动候选版，核对行程、学习次数、ID 与设备调用次数。不要将真实家庭配置复制到测试目录。
 
 ## 回放已有数据
 

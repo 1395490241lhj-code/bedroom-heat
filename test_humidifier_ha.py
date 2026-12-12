@@ -30,6 +30,8 @@ BASE = """homeassistant:
 
 
 async def exercise(case):
+    localized = not case.startswith("legacy_")
+    case = case.removeprefix("legacy_")
     from homeassistant import bootstrap
     from homeassistant.config_entries import ConfigEntryState, SOURCE_USER
     from homeassistant.exceptions import HomeAssistantError
@@ -77,7 +79,8 @@ async def exercise(case):
         device()
         flow = hass.config_entries.flow
         form = await flow.async_init(DOMAIN, context={"source": SOURCE_USER})
-        result = await flow.async_configure(form["flow_id"], SETTINGS)
+        settings = SETTINGS if localized else SETTINGS | {"localized_entities": False}
+        result = await flow.async_configure(form["flow_id"], settings)
         assert result["type"] == "create_entry", result.get("errors")
         entry = result["result"]
 
@@ -87,6 +90,8 @@ async def exercise(case):
             return entry.runtime_data
 
         async def choose(key, option):
+            if localized:
+                option = {"自动": "automatic", "暂停": "paused", "仅记录": "record_only"}[option]
             runtime = await loaded()
             entity = runtime.controls[key] if key == "control" else runtime.humidifier[key]
             await hass.services.async_call("select", "select_option",
@@ -145,7 +150,11 @@ async def exercise(case):
                 await settle(seconds)
             assert len(calls) == 2, calls
             assert any(row["reason"] == "gave_up" for row in status().log)
-            assert hass.states.get(status().entity_id).attributes["提示"]
+            attrs = hass.states.get(status().entity_id).attributes
+            if localized:
+                assert attrs["retry_limit"] == "active"
+            else:
+                assert attrs["提示"]
         elif case == "record_only":
             await choose("control", "自动")
             await choose("humidifier_control", "仅记录")
@@ -231,11 +240,11 @@ async def exercise(case):
             raise ValueError(case)
     finally:
         await hass.async_stop()
-    print(f"PASS humidifier {case}", flush=True)
+    print(f"PASS humidifier {case} ({'localized' if localized else 'legacy'})", flush=True)
 
 
 def run():
-    for case in CASES:
+    for case in (*CASES, *("legacy_" + name for name in CASES)):
         with TemporaryDirectory(prefix="bedroom-humidifier-") as directory:
             dest = Path(directory)
             shutil.copytree(ROOT / "custom_components" / DOMAIN, dest / "custom_components" / DOMAIN)

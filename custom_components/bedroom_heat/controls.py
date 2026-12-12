@@ -10,7 +10,12 @@ class Control:
     def __init__(self, entry, key, name, icon, group="controls"):
         self.entry = entry
         self.key = key
-        self._attr_name = name
+        self.localized = entry.data.get("localized_entities", False)
+        if self.localized:
+            self._attr_has_entity_name = True
+            self._attr_translation_key = key
+        else:
+            self._attr_name = name
         self._attr_icon = "mdi:" + icon
         self._attr_unique_id = f"{DOMAIN}_{key}"
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Bedroom Heat")

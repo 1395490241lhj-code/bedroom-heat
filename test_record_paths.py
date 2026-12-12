@@ -16,11 +16,11 @@ def load_controller():
     package.__path__ = [str(Path(__file__).parent / "custom_components" / "bedroom_heat")]
     imports = {
         "components.sensor": SimpleNamespace(SensorEntity=object),
-        "const": SimpleNamespace(EVENT_HOMEASSISTANT_STARTED="started"),
         "core": SimpleNamespace(CoreState=None, callback=lambda fn: fn),
         "helpers": SimpleNamespace(area_registry=None, device_registry=None, entity_registry=None),
         "helpers.event": SimpleNamespace(async_track_state_change_event=None,
                                          async_track_state_report_event=None, async_track_time_interval=None),
+        "helpers.start": SimpleNamespace(async_at_started=None),
         "helpers.storage": SimpleNamespace(Store=None),
         "util": SimpleNamespace(dt=None),
     }

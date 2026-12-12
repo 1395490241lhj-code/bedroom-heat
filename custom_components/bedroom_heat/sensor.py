@@ -10,15 +10,15 @@ import math
 from pathlib import Path
 
 from homeassistant.components.sensor import SensorEntity
-from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import CoreState, callback
 from homeassistant.helpers import entity_registry
 from homeassistant.helpers.event import (async_track_state_change_event, async_track_state_report_event,
                                          async_track_time_interval)
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from . import night
+from . import night, presentation
 from .boost import ColdControl
 from .cold_policy import COLD_MINUTES, WARM_MINUTES
 from .observations import forecast_attributes
@@ -29,7 +29,8 @@ from .policy import (MAX_TRIP_SECONDS, Trip, arrival, lead_minutes, preheat_targ
 from .presence import HouseholdPresence, LABELS, button_time
 from .config import PLATFORM_SCHEMA
 from .records import RunRecords
-from .settings import DOMAIN, LEGACY, check_store, pending
+from .settings import (AI_OPTIONS, CONTROL_OPTIONS, DOMAIN, LEGACY, check_store, choice_values,
+                       pending, saved_choice)
 
 CLIMATE = "climate.example_heating"
 ERV = "switch.example_ventilation"  # Fresh-air unit on the same thermostat.
@@ -65,7 +66,7 @@ async def async_setup_platform(hass, config, async_add_entities, discovery_info=
     async_add_entities([HeatingStatus(
         thermostat=config["thermostat"], bedroom_sensor=config["bedroom_sensor"],
         living_sensor=config.get("living_sensor"), weather=config.get("weather"),
-        erv_switch=config.get("erv_switch"), prefs=prefs,
+        erv_switch=config.get("erv_switch"), prefs=prefs, localized=config.get("localized_entities", False),
     )])
 
 
@@ -78,7 +79,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
         thermostat=config["thermostat"], bedroom_sensor=config["bedroom_sensor"],
         living_sensor=config.get("living_sensor"), weather=config.get("weather"),
         erv_switch=config.get("erv_switch"), controls=controls, entry_id=entry.entry_id,
-        preheat_cap=config["preheat_cap"],
+        preheat_cap=config["preheat_cap"], localized=config.get("localized_entities", False),
         prefs=Preferences.parse(entry.options.get("preferences", {}), preheat_cap=config["preheat_cap"]),
     )
     runtime.status = status
@@ -92,17 +93,30 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 
 class HeatingStatus(SensorEntity):
-    _attr_name = "卧室回家预热状态"
     _attr_unique_id = "bedroom_heat_trip_status"
     _attr_icon = "mdi:home-thermometer-outline"
     _attr_should_poll = False
 
     def __init__(self, *, thermostat=CLIMATE, bedroom_sensor=ROOM, living_sensor=None,
                  weather=WEATHER, erv_switch=ERV, controls=LEGACY, entry_id=None, preheat_cap=25.5,
-                 prefs=DEFAULTS):
+                 prefs=DEFAULTS, localized=False):
         super().__init__()
         self.installed = False
         self._entry_id = entry_id
+        self._localized = localized
+        # Input helpers are managed outside this integration, even after a UI migration.
+        self._native_codes = localized and controls is not LEGACY
+        self._paused, self._automatic = choice_values("control", CONTROL_OPTIONS, self._native_codes)
+        self._local_ai = choice_values("ai", AI_OPTIONS, self._native_codes)[0]
+        if localized:
+            from homeassistant.components.sensor import SensorDeviceClass
+
+            self._attr_has_entity_name = True
+            self._attr_translation_key = "heating_status"
+            self._attr_device_class = SensorDeviceClass.ENUM
+            self._attr_options = presentation.HEATING_OPTIONS
+        else:
+            self._attr_name = "卧室回家预热状态"
         self._mode, self._ai, self._eta = controls["control"], controls["ai"], controls["return"]
         self._departure, self._arrival = controls["departure"], controls["arrival"]
         self._preheat_cap = preheat_cap
@@ -140,8 +154,8 @@ class HeatingStatus(SensorEntity):
                 and not self._deferred_departure and not self._trip and not self._away_hold and not self._setback
                 and not self._night_session and not self._night_erv and not self._cold.run
                 and not self._cold.cancelled_restore and not self._preheat_raised
-                and self.hass.states.is_state(self._mode, "暂停")
-                and self.hass.states.is_state(self._ai, "仅本地"))
+                and self.hass.states.is_state(self._mode, self._paused)
+                and self.hass.states.is_state(self._ai, self._local_ai))
 
     def _check_bindings(self, data):
         if pending(data) and Preferences.parse(data.get("preferences", {})) != self._prefs:
@@ -183,7 +197,7 @@ class HeatingStatus(SensorEntity):
         self._lock = asyncio.Lock()
         self._advice_task = None
         self._ready = self.hass.state is CoreState.running
-        self._attr_native_value = "等待离家"
+        self._attr_native_value = "waiting_departure" if self._localized else "等待离家"
         self._attr_extra_state_attributes = {}
         self._display = ("等待离家", None, None, 0)
         self.async_on_remove(async_track_state_change_event(
@@ -200,13 +214,14 @@ class HeatingStatus(SensorEntity):
         elif self._entry_id and data.get("controller_id") != self._entry_id:
             # Attach ownership without rewriting existing history during migration.
             await self._store.async_save({**data, "bindings": self._bindings, "controller_id": self._entry_id})
-        if not self._ready:
-            self.async_on_remove(self.hass.bus.async_listen_once(
-                EVENT_HOMEASSISTANT_STARTED, self._start))
-        else:
+        if self._ready:
             await self._initial_tick()
-
-        self.installed = True
+            self.installed = True
+        else:
+            # HA may have started during the Store write. The helper can then
+            # invoke _start immediately, so the installation must be complete.
+            self.installed = True
+            self.async_on_remove(async_at_started(self.hass, self._start))
 
     @callback
     def suspend(self):
@@ -225,7 +240,7 @@ class HeatingStatus(SensorEntity):
             await asyncio.gather(*tasks, return_exceptions=True)
         await super().async_will_remove_from_hass()
 
-    async def _start(self, _event):
+    async def _start(self, _hass):
         if not self.installed:
             return
         self._ready = True
@@ -242,7 +257,7 @@ class HeatingStatus(SensorEntity):
 
     async def _initial_tick(self):
         self._night_rekey()
-        self._automatic_at_event = self.hass.states.is_state(self._mode, "自动")
+        self._automatic_at_event = self.hass.states.is_state(self._mode, self._automatic)
         self._watch_living(self._living_sensor)
         if self._cold.reconcile_startup(self.hass.states.get(self._thermostat)):
             await self._save()
@@ -275,10 +290,11 @@ class HeatingStatus(SensorEntity):
         })
 
     def _show(self, message, due=None, lead=None, weather_change=0):
+        changed = self._shown_at is None or message != self._display[0]
         self._display = (message, due, lead, weather_change)
         now = self._now()
         room, stamp = self._room_report()
-        if self._shown_at is None or message != self._attr_native_value:
+        if changed:
             self._shown_at = now
             self._alert(message, now)
         attrs = {"版本": VERSION, "状态更新时间": self._local(self._shown_at),
@@ -333,6 +349,10 @@ class HeatingStatus(SensorEntity):
             attrs["预计提前_分钟"] = lead
         if weather_change:
             attrs["天气修正_分钟"] = weather_change
+        if self._localized:
+            message, details = presentation.heating_state(message)
+            decision = self._night.decisions[-1] if self._night.decisions else None
+            attrs = presentation.heating_attributes(attrs, decision) | details
         if self._attr_native_value != message or self._attr_extra_state_attributes != attrs:
             self._attr_native_value = message
             self._attr_extra_state_attributes = attrs
@@ -348,9 +368,18 @@ class HeatingStatus(SensorEntity):
             return
         try:
             if self.hass.services.has_service("persistent_notification", "create"):
+                title = "卧室预热需要留意"
+                if self._localized:
+                    from homeassistant.helpers.translation import async_get_cached_translations
+
+                    language = self.hass.config.language
+                    if language != "zh-Hans":
+                        title = "Bedroom Heat needs attention"
+                    labels = async_get_cached_translations(self.hass, language, "entity", DOMAIN)
+                    message = presentation.alert_message(message, labels)
                 self.hass.async_create_task(self.hass.services.async_call(
                     "persistent_notification", "create",
-                    {"title": "卧室预热需要留意", "message": f"{message}（{self._local(now)}）",
+                    {"title": title, "message": f"{message}（{self._local(now)}）",
                      "notification_id": "bedroom_heat_alert"}), "bedroom heat alert")
         except Exception:
             _LOGGER.exception("Could not raise the bedroom heating notification")
@@ -366,7 +395,7 @@ class HeatingStatus(SensorEntity):
 
     def _automatic_heat(self):
         unit = self.hass.states.get(self._thermostat)
-        return unit if unit and unit.state == "heat" and self.hass.states.is_state(self._mode, "自动") else None
+        return unit if unit and unit.state == "heat" and self.hass.states.is_state(self._mode, self._automatic) else None
 
     def _setpoint_revision(self):
         if self._control_events:
@@ -519,7 +548,7 @@ class HeatingStatus(SensorEntity):
         now, local = self._now(), self._night_clock()
         value = self._degrees(after) if after and not after.attributes.get("restored") else None
         stamp = event.data.get("last_reported") or (after.last_updated if after else None)
-        eligible = (night.in_window(local, self._prefs) and self.hass.states.is_state(self._mode, "自动")
+        eligible = (night.in_window(local, self._prefs) and self.hass.states.is_state(self._mode, self._automatic)
                     and self._presence.state != "away")
         self._living_heat.observe(value if eligible else None, stamp.timestamp() if stamp else None,
                                   now, night.living_first(local, self._prefs))
@@ -829,7 +858,7 @@ class HeatingStatus(SensorEntity):
             await self._presence_press(entity, signal, now)
             return
         if entity == self._mode:
-            self._automatic_at_event = bool(after and after.state == "自动")
+            self._automatic_at_event = bool(after and after.state == self._automatic)
             if not self._automatic_at_event:
                 self._deferred_departure = None
                 if self._away_hold and not self._trip:
@@ -838,12 +867,12 @@ class HeatingStatus(SensorEntity):
             if before and after and before.state == after.state:
                 return
             self._invalidate(now)
-            if after and after.state == "暂停":
+            if after and after.state == self._paused:
                 if self._cold.run:
                     await self._cold.pause(self, now)
                 if self._trip:
                     await self._end("已暂停")
-            elif before and before.state == "暂停" and self._automatic_at_event and self._cold.blocked:
+            elif before and before.state == self._paused and self._automatic_at_event and self._cold.blocked:
                 self._cold.unblock()
                 await self._save()
             return
@@ -984,6 +1013,7 @@ class HeatingStatus(SensorEntity):
         return -10
 
     def _ai_entities(self, preferred):
+        preferred = saved_choice("ai", preferred, self._native_codes)
         if preferred not in PROVIDERS or not self.hass.services.has_service("ai_task", "generate_data"):
             return []
         eligible = {}
@@ -1143,7 +1173,10 @@ class HeatingStatus(SensorEntity):
         # An early stop takes no fresh-air decision: the unit stays as the last decision left it.
         erv = (ask and self._night_erv_free(local)
                and (inputs.get("erv") == "on" or bool(self._night_erv and "erv" in inputs)))
-        instructions = night.prompt(inputs, self._night.history(now), erv, self._prefs) if entities else None
+        instructions = None
+        if entities:
+            language = self.hass.config.language if self._localized else "zh-Hans"
+            instructions = night.prompt(inputs, self._night.history(now), erv, self._prefs, language=language)
         proposal = entity = None
         error = "无可用回答" if entities else None
         for entity in entities:
@@ -1212,7 +1245,7 @@ class HeatingStatus(SensorEntity):
         key = night.window_start(local, self._prefs).timestamp()
         return (night.ACTUATE and night.in_window(local, self._prefs)
                 and (local.hour >= night.ERV_START_HOUR or local.hour < night.ERV_END_HOUR)
-                and self.hass.states.is_state(self._mode, "自动")
+                and self.hass.states.is_state(self._mode, self._automatic)
                 and self._presence.state != "away" and not self._night_holds(self._night_erv_stop, local)
                 and not self._night_stopped(local)
                 and not (self._night_erv and self._night_erv["key"] != key))
@@ -1504,7 +1537,7 @@ class HeatingStatus(SensorEntity):
         session = self._night_session
         if stop := self._night_stopped(local):
             return "已让出" if stop["owner"] else "指令未获确认 · 今晚停止"
-        if not self.hass.states.is_state(self._mode, "自动"):
+        if not self.hass.states.is_state(self._mode, self._automatic):
             return "控制已暂停"
         if self._presence.state == "away":
             return "全家离家"
@@ -1619,7 +1652,7 @@ class HeatingStatus(SensorEntity):
             return
         if not session["ending"]:
             local = self._night_clock()
-            reason = ("已暂停" if not self.hass.states.is_state(self._mode, "自动") else
+            reason = ("已暂停" if not self.hass.states.is_state(self._mode, self._automatic) else
                       "全家离家" if self._presence.state == "away" else
                       "夜间时段结束" if (not night.in_window(local, self._prefs)
                                          or night.window_start(local, self._prefs).timestamp() != session["key"]) else None)
@@ -1857,7 +1890,7 @@ class HeatingStatus(SensorEntity):
             await self._night_drive(unit, now)
         if self._night_erv:
             await self._night_erv_drive(now)
-        if self.hass.states.is_state(self._mode, "暂停"):
+        if self.hass.states.is_state(self._mode, self._paused):
             if self._cold.run:
                 await self._cold.pause(self, now)
             if self._trip:
@@ -1868,7 +1901,7 @@ class HeatingStatus(SensorEntity):
                     await self._save()
                 self._show("已暂停")
             return
-        if not self.hass.states.is_state(self._mode, "自动"):
+        if not self.hass.states.is_state(self._mode, self._automatic):
             return
         if self._deferred_departure:
             await self._retry_departure(unit, now)
@@ -1906,7 +1939,7 @@ class HeatingStatus(SensorEntity):
                 await self._preheat_back(unit, now)
             if self._away_hold:
                 await self._hold_step(unit, now)
-            if self._attr_native_value == "已暂停" or not self._attr_extra_state_attributes:
+            if self._attr_native_value in ("已暂停", "paused") or not self._attr_extra_state_attributes:
                 self._show("等待离家")
             return
         if not unit or unit.state in ("unavailable", "unknown") or unit.attributes.get("restored"):
@@ -2039,7 +2072,7 @@ class HeatingStatus(SensorEntity):
                 or not unit or unit.state != "heat" or not complete_range(unit.attributes)
                 or unit.attributes.get("target_temp_low") != self._prefs.away
                 or unit.attributes.get("target_temp_high") != high
-                or not self.hass.states.is_state(self._mode, "自动")
+                or not self.hass.states.is_state(self._mode, self._automatic)
                 or (self._presence.arrival_since(trip.left) or self._due(trip.left)) != due):
             (trip.requested, trip.due, trip.attempts, trip.learn, trip.band, trip.target,
              self._preheat_raised) = previous

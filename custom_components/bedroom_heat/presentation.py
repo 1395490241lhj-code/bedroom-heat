@@ -1,0 +1,314 @@
+"""Project the original controller and Store values onto translatable HA states.
+
+Only the display boundary consumes these tables. Timers, ownership, alert triggers
+and older installations still use the original measurements and decision records.
+"""
+import re
+
+HEATING_STATES = {
+    "等待离家": "waiting_departure",
+    "已暂停": "paused",
+    "实际到家 · 恒温器已恢复 {temp}°C": "home_restored",
+    "实际到家 · 等待新的恒温器回读": "home_waiting",
+    "恒温器温度范围异常 · 保留原设定": "range_invalid",
+    "到家恢复 {temp}°C 未获确认 · 本次停止": "home_unconfirmed",
+    "实际到家 · 已请求 {temp}°C": "home_requested",
+    "离家记录已过期": "trip_expired",
+    "离家通知未执行 · 到家恢复 {temp}°C 尚未回读": "departure_waiting_home",
+    "再次离家 · 上次行程结束": "trip_replaced",
+    "再次离家 · 温控回读不足": "departure_incomplete",
+    "离家通知未执行 · 请核对制热模式和温控范围": "departure_invalid",
+    "已记录离家 · 等待温控回读": "departure_waiting",
+    "离家通知未执行 · 温控回读超时": "departure_timeout",
+    "离家通知未执行 · 温控上限低于 {temp}°C": "departure_limit",
+    "离家保温未启动 · 控温状态已变化": "setback_cancelled",
+    "离家保温已让出控制": "setback_yielded",
+    "实际到家 · 恒温器维持 {temp}°C": "home_maintained",
+    "离家保温未获确认 · 本次停止": "setback_unconfirmed",
+    "已手动或提前回家": "early_return",
+    "已让出控制": "yielded",
+    "新风关闭未获确认 · 今晚不再控制新风": "ventilation_off_unconfirmed",
+    "新风开回未获确认 · 继续重试，请查看新风开关": "ventilation_on_unconfirmed",
+    "回家预热后改回 {temp}°C 未获确认 · 本次停止": "preheat_restore_failed",
+    "夜间恢复原设定未获确认 · 本次停止": "night_restore_failed",
+    "夜间调控未获确认 · 本次停止": "night_control_failed",
+    "已到预计到家时间 · 低温加热接续": "cold_handoff",
+    "离家保温 · 等待恒温器确认 {temp}°C": "away_pending",
+    "低温加热 · 等待恒温器上线": "cold_offline",
+    "等待恒温器上线": "thermostat_offline",
+    "手动确认设定 · 已让出控制": "manual_setpoint",
+    "等待恒温器回传温控范围": "range_pending",
+    "本次预热结束 · 恒温器维持 {temp}°C": "preheat_finished",
+    "预热中 · 已确认设定 {temp}°C": "preheating",
+    "离家保温 · 等待指定到家时间": "away_no_eta",
+    "超过预计到家时间 · 恒温器未确认": "eta_unconfirmed",
+    "已过预计到家时间": "eta_passed",
+    "离家保温 · 等待预热": "away_waiting",
+    "卧室读数缺失 · 固定提前一小时": "room_missing",
+    "等待恒温器确认": "thermostat_pending",
+    "恒温器未确认 · 本次停止": "thermostat_unconfirmed",
+    "手动暂停 · 保留当前设定": "cold_paused",
+    "低温加热已让出控制": "cold_yielded",
+    "低温加热 · 等待恒温器完整回读": "cold_range_pending",
+    "到家时临时升温未获确认 · 接续回家设定": "cold_to_home",
+    "低温加热未获确认 · 本次停止": "cold_stopped",
+    "等待恒温器确认后交接回家预热": "preheat_handoff",
+    "低温加热结束 · 已回温": "cold_recovered",
+    "卧室读数中断 · 结束临时加热": "cold_sensor_lost",
+    "低温临时加热中": "cold_heating",
+    "低温加热未获确认 · 条件已结束": "cold_no_longer_needed",
+    "低温加热 · 等待恒温器确认": "cold_pending",
+    "低温加热 · 等待确认恢复设定": "cold_restoring",
+    "临时设定恢复未获确认 · 本次停止": "cold_restore_stopped",
+    "临时设定恢复未获确认": "cold_restore_failed",
+    "低温加热未获确认": "cold_failed"
+}
+
+ATTRIBUTES = {
+    "版本": "version",
+    "状态更新时间": "updated_at",
+    "已学习行程数": "learned_trips",
+    "分档提前量修正_分钟": "lead_corrections",
+    "夜间调控模式": "night_mode",
+    "夜间调控时间": "night_at",
+    "夜间调控恢复时间": "resume_at",
+    "居住状态": "presence",
+    "卧室低温启动线_°C": "cold_threshold_c",
+    "卧室回温结束线_°C": "recovery_threshold_c",
+    "最近实际到家时间": "last_arrival_at",
+    "实际到家卧温_°C": "arrival_room_c",
+    "温控范围回读": "range_status",
+    "回温确认进度": "warming_progress",
+    "低温启动进度": "cold_progress",
+    "卧室实测_°C": "bedroom_c",
+    "墙温比卧室高_°C": "wall_minus_bedroom_c",
+    "墙温减制热设定_°C": "wall_minus_target_c",
+    "客厅比卧室高_°C": "living_minus_bedroom_c",
+    "临时加热恢复设定_°C": "restore_target_c",
+    "低温加热重新待命条件": "rearm_condition",
+    "低温加热最迟重新待命": "rearm_at",
+    "低温加热未启动原因": "cold_skip",
+    "预计到家": "expected_return",
+    "预计提前_分钟": "lead_minutes",
+    "天气修正_分钟": "weather_adjustment",
+    "预计卧室温度_°C": "forecast_c",
+    "预测签发": "forecast_issued",
+    "预测到期": "forecast_due",
+    "本次卧室目标_°C": "goal_c",
+    "本次制热设定_°C": "heat_target_c",
+    "已预热_分钟": "elapsed_minutes",
+    "首次达到21°C_分钟": "first_21_minutes",
+    "首次达到23.5°C_分钟": "first_23_5_minutes",
+    "首次达到本次目标_分钟": "first_goal_minutes",
+    "卧室30分钟温升_°C": "bedroom_delta_c",
+    "客厅30分钟温升_°C": "living_delta_c",
+    "本次实测温升_°C": "change_c"
+}
+
+LAST_RUN = {
+    "来源": "last_source",
+    "结束": "last_ended_at",
+    "结果": "last_result",
+    "温控器确认时间": "last_ack_at",
+    "起始卧温_°C": "last_start_room_c",
+    "30分钟温升_°C": "last_delta_c",
+    "卧室30分钟温升_°C": "last_bedroom_delta_c",
+    "客厅30分钟温升_°C": "last_living_delta_c",
+    "本次卧室目标_°C": "last_goal_c",
+    "达标记录": "last_goal_status",
+    "首次达到21°C_分钟": "last_first_21_minutes",
+    "确认持续回温_分钟": "last_confirmed_minutes",
+    "到家卧温_°C": "last_arrival_room_c",
+    "首次达到23.5°C_分钟": "last_first_23_5_minutes",
+    "首次达到本次目标_分钟": "last_first_goal_minutes"
+}
+
+VALUES = {
+    "presence": {
+        "有人在家": "home",
+        "全家离家": "away",
+        "未知": "undetermined"
+    },
+    "night_mode": {
+        "自动调控": "automatic",
+        "已让出": "hold",
+        "仅记录": "record_only"
+    },
+    "cold_skip": {
+        "恒温器墙温读数缺失": "missing_wall",
+        "温控上限超出设备范围": "outside_range",
+        "制热设定已达临时加热上限": "at_limit"
+    },
+    "last_source": {
+        "低温临时加热": "cold",
+        "回家预热": "scheduled"
+    },
+    "last_goal_status": {
+        "已回温并保持10分钟": "held",
+        "已达标": "reached",
+        "读数不足": "missing",
+        "未达标": "not_reached",
+        "中断": "interrupted"
+    },
+    "range_status": {
+        "等待恒温器回传温控范围": "pending"
+    },
+    "rearm_condition": {
+        "卧温至少 21°C 持续 10 分钟": "warm"
+    },
+    "night_why": {
+        "仅记录": "record_only",
+        "已让出": "hold",
+        "指令未获确认 · 今晚停止": "unconfirmed",
+        "控制已暂停": "paused",
+        "全家离家": "away",
+        "离家或到家流程进行中": "trip",
+        "低温加热进行中": "cold",
+        "上一条指令待确认": "pending",
+        "恒温器状态变化中": "transition",
+        "夜间时段或优先房间已变化": "phase_changed",
+        "恒温器设定已变化": "thermostat_changed",
+        "收热条件已变化": "stop_changed",
+        "无需改动": "unchanged"
+    },
+    "night_reason": {
+        "本地规则": "local",
+        "本地规则：卧室低于目标或仍在降温": "cooling",
+        "本地规则：卧室略高于目标": "above",
+        "本地规则：卧室高于目标": "warm",
+        "客厅持续偏热，卧室已达标，暂时收热": "living_hot",
+        "收热条件已变化": "stop_changed",
+        "客厅已达阻升线，取消上调": "living_veto",
+        "卧室已到 {temp}°C · 停止加热等降温": "room_warm",
+        "卧室低于 {temp}°C · 设定提到能启动加热的温度": "room_cold",
+        "卧室低于 {temp}°C · 设定已到上限，墙温降下来才会加热": "heating_limit",
+        "卧室低于 {temp}°C · 墙温或客厅已偏高，不再上调": "raise_blocked"
+    },
+    "night_error": {
+        "无可用回答": "no_reply",
+        "回答超出本地限制": "limits"
+    }
+}
+
+HEATING_OPTIONS = [*HEATING_STATES.values(), "other"]
+HUMIDITY_OPTIONS = [
+    "off", "offline", "no_owner", "device_off_auto", "device_wait", "hold",
+    "waiting_echo", "retry", "gave_up", "steady", "spacing", "lower",
+    "restore", "record_only",
+]
+
+_TEMPERATURE = re.compile(r"(?P<degrees>-?[0-9]{1,3}(?:[.][0-9]+)?)°C")
+
+
+def _temperature(text):
+    """Separate a numerical detail without parsing the rest of an external explanation."""
+    if match := _TEMPERATURE.search(text):
+        return _TEMPERATURE.sub("{temp}°C", text, count=1), float(match["degrees"])
+    return text, None
+
+
+def heating_state(message):
+    """Keep the actual temperature and previous fan available for manual recovery."""
+    base, _, previous = message.partition(" · 调控前为 ")
+    template, value = _temperature(base)
+    code = HEATING_STATES.get(template)
+    if not code:
+        return "other", {"detail": message}
+    details = {}
+    if value is not None:
+        details["setpoint_c"] = value
+    if previous:
+        _, original = _temperature(previous)
+        fan = previous.partition("°C ")[2]
+        if original is not None:
+            details["original_setpoint_c"] = original
+        if fan and fan != "None":
+            details["original_fan"] = fan
+    return code, details
+
+
+def alert_message(message, translations):
+    """Render a system-wide notification, retaining the original if labels are missing."""
+    prefix = "component.bedroom_heat.entity.sensor.heating_status."
+    code, details = heating_state(message)
+    label = translations.get(prefix + "state." + code)
+    if not label or code == "other":
+        return message
+    lines = [label]
+    for key, value in details.items():
+        field = prefix + "state_attributes." + key
+        if not (name := translations.get(field + ".name")):
+            return message
+        if isinstance(value, float):
+            value = f"{value:g}"
+        else:
+            value = translations.get(field + ".state." + value, value)
+        lines.append(f"{name} {value}")
+    return " · ".join(lines)
+
+
+def _night(row, out):
+    proposal = row.get("proposal")
+    if not proposal:
+        out["night_action"] = "unavailable_advice"
+        error = row.get("error") or "无可用回答"
+        out["night_error"] = VALUES["night_error"].get(error, error)
+        return
+    if row.get("differs"):
+        out["night_action"] = "applied" if row.get("applied") else "suggested"
+        out["night_setpoint_c"] = proposal["setpoint"]
+        out["night_fan"] = proposal["fan"]
+        if "erv" in proposal:
+            out["night_erv"] = proposal["erv"]
+        if not row.get("applied"):
+            why = row.get("why") or "仅记录"
+            out["night_why"] = VALUES["night_why"].get(why, why)
+    else:
+        out["night_action"] = "unchanged"
+    reason = proposal["reason"]
+    # A provider can use the same words as a local rule. Only interpret a
+    # replacement reason when the controller actually changed that text.
+    if row.get("source") == "ai" and (not row.get("raw") or row["raw"].get("reason") == reason):
+        out["advice"] = reason
+        return
+    if reason.startswith("本地限制未采纳设定 · "):
+        out["night_limited"] = True
+        reason = reason.removeprefix("本地限制未采纳设定 · ")
+        if row.get("source") == "ai":
+            out["advice"] = reason
+            return
+    template, threshold = _temperature(reason)
+    if code := VALUES["night_reason"].get(template):
+        out["night_reason"] = code
+        if threshold is not None:
+            out["night_threshold_c"] = threshold
+    else:
+        out["advice"] = reason
+
+
+def heating_attributes(attributes, decision=None):
+    """Build a flat set of stable attribute names. Leave the legacy state untouched."""
+    out = {}
+    for name, value in attributes.items():
+        if name == "最近一次加热结果":
+            for label, result in value.items():
+                if label not in LAST_RUN:
+                    continue
+                key = LAST_RUN[label]
+                if key == "last_result":
+                    out[key], details = heating_state(result)
+                    out.update({"last_" + k: v for k, v in details.items()})
+                else:
+                    out[key] = VALUES[key].get(result, result) if key in VALUES else result
+        elif name.startswith("距") and name.endswith("°C_°C"):
+            out["remaining_c"] = value
+        elif name == "夜间调控" and decision is not None:
+            _night(decision, out)
+        elif name in ATTRIBUTES:
+            key = ATTRIBUTES[name]
+            if key in VALUES:
+                value = VALUES[key].get(value, value)
+            elif key in ("cold_progress", "warming_progress"):
+                value = value.removesuffix(" 分钟")
+            out[key] = value
+    return out

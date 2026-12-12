@@ -32,6 +32,10 @@ sensor:
     weather: weather.example_home
     # erv_switch: switch.example_ventilation
 
+    # Optional starting in 1.16.0b2. Translate the status sensor and use stable state codes.
+    # YAML input_select options above must keep their original values in either mode.
+    # localized_entities: true
+
     # Optional starting in 1.16.0b1. Omit preferences to keep the original defaults.
     # A supplied returns map replaces the entire week. Quote times, and use {} for no scheduled days.
     # preferences:

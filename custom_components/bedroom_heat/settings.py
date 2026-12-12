@@ -1,12 +1,37 @@
 """Control identities and recovery invariants shared by YAML and config entries."""
 from dataclasses import dataclass, field
 
+from .humidity_policy import WINDOW_TYPES
+
 DOMAIN = "bedroom_heat"
 PLATFORMS = ("select", "datetime", "button")
 HUMIDIFIER_PLATFORMS = ("select", "number")
 HUMIDIFIER_MODES = ["关闭", "仅记录", "自动"]
 CONTROL_OPTIONS = ["暂停", "自动"]
 AI_OPTIONS = ["仅本地", "OpenAI", "Claude", "Gemini"]
+
+# Values stored by existing installations stay readable by previous versions.
+# Only the public select interface uses translatable, language-neutral keys.
+CHOICES = {
+    "control": dict(zip(CONTROL_OPTIONS, ("paused", "automatic"), strict=True)),
+    "ai": dict(zip(AI_OPTIONS, ("local", "openai", "claude", "gemini"), strict=True)),
+    "humidifier_control": dict(zip(HUMIDIFIER_MODES, ("off", "record_only", "automatic"), strict=True)),
+    "window_type": dict(zip(WINDOW_TYPES, ("double_pane", "low_e"), strict=True)),
+}
+
+
+def choice_values(key, original, localized):
+    return [CHOICES[key][value] for value in original] if localized else list(original)
+
+
+def saved_choice(key, option, localized):
+    """An unknown option must never grant control or opt the owner into an AI service."""
+    for stored, code in CHOICES[key].items():
+        if option == (code if localized else stored):
+            return stored
+    return None
+
+
 LEGACY = {
     "control": "input_select.bedroom_heat_control",
     "ai": "input_select.bedroom_heat_ai",

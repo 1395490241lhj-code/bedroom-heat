@@ -13,7 +13,7 @@ DOMAINS = {"thermostat": "climate", "bedroom_sensor": "sensor", "living_sensor":
            "weather": "weather", "erv_switch": "switch", "humidifier": "humidifier"}
 
 
-def fields(new):
+def fields(new, localized=True):
     schema = {}
     for key, domain in DOMAINS.items():
         required = vol.Required if key in ("thermostat", "bedroom_sensor") else vol.Optional
@@ -22,6 +22,7 @@ def fields(new):
         {"min": TARGET, "max": PREHEAT_CAP, "step": 0.5, "unit_of_measurement": "°C", "mode": "slider"})
     if new:
         schema[vol.Optional("reuse_helpers", default=False)] = selector.BooleanSelector()
+    schema[vol.Required("localized_entities", default=localized)] = selector.BooleanSelector()
     return vol.Schema(schema)
 
 
@@ -118,7 +119,8 @@ class BedroomHeatFlow(ConfigFlow, domain=DOMAIN):
         suggested = data if data is not None else (entry.data if entry else {})
         return self.async_show_form(
             step_id="reconfigure" if entry else "user",
-            data_schema=self.add_suggested_values_to_schema(fields(not entry), suggested),
+            data_schema=self.add_suggested_values_to_schema(
+                fields(not entry, entry.data.get("localized_entities", False) if entry else True), suggested),
             errors=errors,
         )
 
@@ -127,8 +129,12 @@ class HouseholdOptions(OptionsFlowWithReload):
     """Collect the weekly schedule and comfort settings before a single checked save."""
 
     def _form(self, step, fields, values, error=None):
+        placeholders = {}
+        if step == "comfort":
+            placeholders["preheat_cap"] = f"{self._devices['preheat_cap']:g}"
         return self.async_show_form(
             step_id=step,
+            description_placeholders=placeholders,
             data_schema=self.add_suggested_values_to_schema(vol.Schema(fields), values),
             errors={"base": error} if error else {},
         )

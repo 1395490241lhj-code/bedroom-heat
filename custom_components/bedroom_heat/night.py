@@ -305,7 +305,7 @@ def early_heat_option(inputs, history, prefs=DEFAULTS):
     return target if falling_outside or cool_forecast else None
 
 
-def prompt(inputs, history, erv=False, prefs=DEFAULTS):
+def prompt(inputs, history, erv=False, prefs=DEFAULTS, *, language="zh-Hans"):
     """Numbers only: no address, people, device list or account data."""
     wall, bound = inputs.get("wall_c"), inputs.get("upper_bound_c")
     cap = int(min(LOW_MAX, bound if _number(bound) else LOW_MAX) * 2) / 2
@@ -316,9 +316,10 @@ def prompt(inputs, history, erv=False, prefs=DEFAULTS):
     else:
         level = (f" (now {heat_level(wall)} C, above the {cap} C you may set: heating cannot be started "
                  "until wall_c falls)")
+    reason_language = "Simplified Chinese" if language == "zh-Hans" else "English"
     lines = [
         "You control a home heating thermostat during a scheduled window. Answer with the heat "
-        "setpoint and fan mode for the next 30 minutes, and a reason in Simplified Chinese of at most "
+        f"setpoint and fan mode for the next 30 minutes, and a reason in {reason_language} of at most "
         "40 characters.",
         "The thermostat controls heating using its own wall reading. "
         "The bedroom may warm and cool at a different rate. "

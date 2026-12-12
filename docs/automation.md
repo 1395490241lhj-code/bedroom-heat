@@ -1,0 +1,67 @@
+# 实体取值与自动化 · Entity values and automations
+
+[简体中文指南](../README.md) · [English guide](../README.en.md)
+
+`1.16.0b2` 是未发布候选版。新建图形配置默认开启「使用可翻译的实体状态」。升级旧条目或保留纯 YAML 配置时，原始值默认不变。已发布的 `1.15.0b2` 使用旧值。
+
+The unpublished `1.16.0b2` candidate enables **Translate entity states** for new UI entries. Existing entries and pure YAML installations keep legacy values on upgrade. The published `1.15.0b2` uses legacy values.
+
+## 先检查实际值 · Check the raw state first
+
+在「开发者工具 → 状态」查看实体 ID、原始状态和属性。显示语言可以改变文字，自动化仍使用原始值。配置页的翻译开关会改变这套取值。修改前请先检查状态触发器、条件、模板和 `select.select_option` 动作。下面的 ID 都是示例。
+
+Go to **Developer tools → States** and note each entity ID, raw state and attributes. A change of display language leaves the raw state unchanged. The integration's translation switch changes the raw values. Review triggers, conditions, templates and `select.select_option` actions before switching. Replace the example IDs with your own.
+
+| 控件 · Control | 旧值 · Legacy | 开启翻译后的值 · Translated mode |
+| --- | --- | --- |
+| 温控模式 · Heating control | `暂停`, `自动` | `paused`, `automatic` |
+| 预热和夜间建议 · Preheat and night advice | `仅本地`, `OpenAI`, `Claude`, `Gemini` | `local`, `openai`, `claude`, `gemini` |
+| 加湿器调节 · Humidity control | `关闭`, `仅记录`, `自动` | `off`, `record_only`, `automatic` |
+| 窗户类型 · Window type | `老式双层`, `Low-E` | `double_pane`, `low_e` |
+
+**沿用 YAML 辅助实体时，两个 `input_select` 始终用旧值。** 使用 `input_select.select_option` 和 `input_button.press`。新建的集成原生控件使用 `select.select_option` 和 `button.press`。最后一人离家与第一人到家会改变居住记录。
+
+**Reused YAML helpers always keep the original `input_select` values.** Use `input_select.select_option` and `input_button.press` for those helpers. Native controls use `select.select_option` and `button.press`. A departure or arrival press changes the recorded occupancy.
+
+## 常用状态 · Common status values
+
+| 含义 · Meaning | 旧值或属性 · Legacy | 开启翻译后的值或属性 · Translated mode |
+| --- | --- | --- |
+| 暂停 · Paused | `已暂停` | `paused` |
+| 等待离家 · Waiting for departure | `等待离家` | `waiting_departure` |
+| 等待预热 · Waiting to preheat | `离家保温 · 等待预热` | `away_waiting` |
+| 正在预热 · Preheating | `预热中 · 已确认设定 24°C` | `preheating` plus `setpoint_c` |
+| 居住状态 · Occupancy | `居住状态` → `有人在家`, `全家离家`, `未知` | `presence` → `home`, `away`, `undetermined` |
+| 版本、学习记录 · Version and learning | `版本`, `已学习行程数` | `version`, `learned_trips` |
+| 卧温、预计到家 · Bedroom and ETA | `卧室实测_°C`, `预计到家` | `bedroom_c`, `expected_return` |
+| 最近加热结果 · Last heating outcome | `最近一次加热结果` 中的 `结果` | `last_result` |
+| 夜间决策 · Night decision | `夜间调控`, `夜间调控理由` | `night_action`, `night_reason` or `advice` |
+| 未确认恢复 · Unconfirmed night recovery | `夜间恢复原设定未获确认` 及原设定 | `night_restore_failed`, `original_setpoint_c`, `original_fan` |
+| 加湿器上限与目标 · Humidity limit and target | `冷天上限_%`, `计算目标_%` | `cap`, `target` |
+
+温度和风档等细节随场景出现。缺失的温度不代表 0°C。HA 自身的 `unknown` 和 `unavailable` 也不表示全家离家。一个只读模板可以同时兼容两种居住状态格式。
+
+Measurements and recovery details appear when available. Treat a missing temperature as absent. Neither `unknown` nor `unavailable` indicates an empty home. This read-only template checks for explicit absence in either format.
+
+```jinja
+{% set status = 'sensor.example_heating_status' %}
+{{ has_value(status) and
+   (state_attr(status, 'presence') == 'away' or
+    state_attr(status, '居住状态') == '全家离家') }}
+```
+
+查看[英文状态与属性全表](../custom_components/bedroom_heat/translations/en.json)和[中文全表](../custom_components/bedroom_heat/translations/zh-Hans.json)中的 `entity.sensor`。系统通知使用 HA 系统语言。旧记录和外部模型的原始解释保留原文。
+
+See `entity.sensor` in the [English](../custom_components/bedroom_heat/translations/en.json) and [Chinese](../custom_components/bedroom_heat/translations/zh-Hans.json) catalogs for all codes and labels. Notifications use the Home Assistant system language. Historical data and external explanations retain their original text.
+
+## 切换与回退 · Switching and reverting
+
+1. 先备份，选择空闲时段。等行程和恢复结束，选「暂停」和「仅本地」。暂时停用依赖这些取值的自动化。
+
+   Back up the instance. Finish any trip or recovery, choose **Paused** and **Local only**, and disable dependent automations while changing their values.
+2. 在「重新配置」中切换「使用可翻译的实体状态」。核对实际 ID 和取值，更新模板并验证条件，再启用自动化。
+
+   Under **Reconfigure**, switch **Translate entity states**. Verify the IDs and values, update templates and test conditions before enabling automations.
+3. 如需原格式，再次关闭此项并还原旧动作和模板。仅切换格式不会转换历史记录。纯 YAML 通过 `localized_entities: true` 选择新状态格式，降级前请移除此字段。
+
+   To switch back, turn the option off and restore the old actions and templates. Past history is unchanged. Pure YAML users can opt into the new status format with `localized_entities: true`. Remove this field before downgrading.

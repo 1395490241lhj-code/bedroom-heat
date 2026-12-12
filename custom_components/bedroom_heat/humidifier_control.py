@@ -5,17 +5,18 @@ import logging
 from math import inf
 import time
 
-from homeassistant.components.sensor import SensorEntity
-from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
-from homeassistant.core import CoreState, callback
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .humidifier_core import HumidifierCore, Reading
 from .humidity_policy import COMFORT_FLOOR, WINDOW_TYPES, capped_target, correction, next_cap
-from .settings import DOMAIN, HUMIDIFIER_MODES
+from .presentation import HUMIDITY_OPTIONS
+from .settings import CHOICES, DOMAIN, HUMIDIFIER_MODES, saved_choice
 
 _LOGGER = logging.getLogger(__name__)
 STORE_KEY = "bedroom_heat.humidifier"
@@ -45,19 +46,26 @@ def _choice(value, choices):
 
 
 class HumidifierStatus(SensorEntity):
-    _attr_name = "加湿器调节状态"
     _attr_unique_id = "bedroom_heat_humidifier_status"
     _attr_icon = "mdi:air-humidifier"
     _attr_should_poll = False
 
     def __init__(self, entry, mode_entity):
         self._entry = entry
+        self._localized = entry.data.get("localized_entities", False)
+        if self._localized:
+            self._attr_has_entity_name = True
+            self._attr_translation_key = "humidifier_status"
+            self._attr_device_class = SensorDeviceClass.ENUM
+            self._attr_options = HUMIDITY_OPTIONS
+        else:
+            self._attr_name = "加湿器调节状态"
         self._humidifier = entry.data["humidifier"]
         self._weather = entry.data.get("weather")
         self._mode_entity = mode_entity  # The 温控模式 entity ID.
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Bedroom Heat")
-        self._attr_native_value = "关闭"
-        self._attr_extra_state_attributes = {"提示": []}
+        self._attr_native_value = "off" if self._localized else "关闭"
+        self._attr_extra_state_attributes = {} if self._localized else {"提示": []}
         self._lock = asyncio.Lock()
         self._ready = False
         self._task = None
@@ -79,13 +87,10 @@ class HumidifierStatus(SensorEntity):
         watched = [self._humidifier, self._mode_entity, *([self._weather] if self._weather else [])]
         self.async_on_remove(async_track_state_change_event(self.hass, watched, self._schedule))
         self.async_on_remove(async_track_time_interval(self.hass, self._schedule, timedelta(minutes=1)))
-        if self.hass.state is CoreState.running:
-            self._start()
-        else:
-            self.async_on_remove(self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, self._start))
+        self.async_on_remove(async_at_started(self.hass, self._start))
 
     @callback
-    def _start(self, _event=None):
+    def _start(self, _hass):
         if self.core is not None:
             self._ready = True
             self._schedule()
@@ -144,7 +149,8 @@ class HumidifierStatus(SensorEntity):
 
     def _heating(self):
         state = self.hass.states.get(self._mode_entity)
-        return state.state if state else None
+        native = self._localized and not self._entry.data.get("reuse_helpers")
+        return saved_choice("control", state.state, native) if state else None
 
     async def evaluate(self):
         async with self._lock:
@@ -163,8 +169,10 @@ class HumidifierStatus(SensorEntity):
             if self.core.monitoring:
                 self.core.stop()
                 await self._save()
-            self._attr_native_value = "关闭"
-            self._attr_extra_state_attributes = {"窗户类型": window, "修正_%": offset, "提示": []}
+            self._attr_native_value = "off" if self._localized else "关闭"
+            self._attr_extra_state_attributes = (
+                {"window_type": CHOICES["window_type"][window], "correction": offset} if self._localized
+                else {"窗户类型": window, "修正_%": offset, "提示": []})
             self.async_write_ha_state()
             return
         before = self.core.to_dict()
@@ -237,12 +245,27 @@ class HumidifierStatus(SensorEntity):
 
     def _show(self, decision, row, cap, cap_reason, outside, window, offset, notes, writable):
         value = decision.send if decision.send is not None else decision.would_send
+        hold = self.core.hold_until
+        until = None if hold is None else dt_util.as_local(dt_util.utc_from_timestamp(hold)).isoformat(
+            timespec="minutes")
+        if self._localized:
+            state = "offline" if decision.reason == "unavailable" else decision.reason
+            self._attr_native_value = "record_only" if decision.would_send is not None else state
+            warnings = {"below_floor": "low_cap", "blocked_above_cap": "above_cap", "gave_up": "retry_limit"}
+            self._attr_extra_state_attributes = {
+                "cap": cap, "cap_reason": cap_reason, "owner_target": row["owner"], "target": row["target"],
+                "device_target": row["device_target"], "outside_c": outside if cap_reason == "fresh" else None,
+                "window_type": CHOICES["window_type"][window], "correction": offset,
+                "hold_until": until, "writable": writable, "proposed_target": value,
+                **{warnings[name]: "active" for name in notes},
+            }
+            self.async_write_ha_state()
+            return
         label = LABELS.get(decision.reason, decision.reason)
         if decision.would_send is not None:
             label = f"仅记录：会设为 {value}%"
         elif decision.send is not None:
             label = f"{label}：{value}%"
-        hold = self.core.hold_until
         self._attr_native_value = label
         self._attr_extra_state_attributes = {
             "冷天上限_%": cap,
@@ -253,8 +276,7 @@ class HumidifierStatus(SensorEntity):
             "室外温度_°C": outside if cap_reason == "fresh" else None,
             "窗户类型": window,
             "修正_%": offset,
-            "让开结束": None if hold is None else dt_util.as_local(dt_util.utc_from_timestamp(hold)).isoformat(
-                timespec="minutes"),
+            "让开结束": until,
             "可以调整": writable,
             "提示": [NOTES[name] for name in notes],
         }

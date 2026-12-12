@@ -24,4 +24,5 @@ PLATFORM_SCHEMA = SENSOR_PLATFORM_SCHEMA.extend({
     vol.Optional("weather"): cv.entity_domain("weather"),
     vol.Optional("erv_switch"): cv.entity_domain("switch"),
     vol.Optional("preferences"): preferences,
+    vol.Optional("localized_entities", default=False): cv.boolean,
 })

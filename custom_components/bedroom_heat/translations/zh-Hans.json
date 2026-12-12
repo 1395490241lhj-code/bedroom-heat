@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "连接卧室温控设备",
-        "description": "请选择已接入 Home Assistant 的设备。新装默认暂停温控、仅用本地策略。确认读数后，再到设备页选择「自动」。",
+        "description": "选择恒温器和独立卧室温度传感器。新装默认「暂停」和「仅本地」。请核对读数后再开启自动控制。",
         "data": {
           "thermostat": "恒温器",
           "bedroom_sensor": "卧室温度",
@@ -12,20 +12,24 @@
           "erv_switch": "新风开关",
           "humidifier": "加湿器",
           "preheat_cap": "回家预热设定上限",
-          "reuse_helpers": "沿用旧版 YAML 的五个辅助实体"
+          "reuse_helpers": "沿用旧版 YAML 的五个辅助实体",
+          "localized_entities": "使用可翻译的实体状态"
         },
         "data_description": {
           "thermostat": "需要支持制热并能回读当前温度和目标温度上下限。",
           "living_sensor": "未选择时，无法根据客厅过热情况阻止升温。",
           "erv_switch": "仅选择确实允许温控系统开关的新风设备。",
-          "humidifier": "可选。天冷时临时压低加湿器目标，防止窗户结露。需要同时选择天气。新装默认关闭。",
+          "humidifier": "可选。需同时选择天气。冷天湿度上限初始为关闭，建议先用「仅记录」观察。",
           "preheat_cap": "只限制回家预热，不改变夜间和低温保护上限。",
-          "reuse_helpers": "仅供迁移。保留原按钮、模式和预计到家时间，继续使用原 Apple 家庭自动化。新装请勿勾选。"
+          "reuse_helpers": "仅供迁移。保留原按钮、模式和预计到家时间，继续使用原 Apple 家庭自动化。新装请勿勾选。",
+          "localized_entities": "使用稳定的状态码，界面显示对应语言。切换前请核对选择器动作、状态触发器和属性模板。旧 YAML 辅助实体的取值保持不变。",
+          "bedroom_sensor": "选择独立的摄氏温度传感器。建议每 10 分钟内至少上报一次。",
+          "weather": "制热可不选。加湿器调节需要天气实体提供室外温度。"
         }
       },
       "reconfigure": {
         "title": "调整卧室温控设置",
-        "description": "请在行程和设备恢复结束后，选择「暂停」与「仅本地」再保存。移除可选设备会停用相应功能。",
+        "description": "请先等行程与恢复操作完成，再选择「暂停」和「仅本地」。清空可选设备即可停用该功能。",
         "data": {
           "thermostat": "恒温器",
           "bedroom_sensor": "卧室温度",
@@ -33,14 +37,18 @@
           "weather": "天气",
           "erv_switch": "新风开关",
           "humidifier": "加湿器",
-          "preheat_cap": "回家预热设定上限"
+          "preheat_cap": "回家预热设定上限",
+          "localized_entities": "使用可翻译的实体状态"
         },
         "data_description": {
           "thermostat": "需要支持制热并能回读当前温度和目标温度上下限。",
           "living_sensor": "未选择时，无法根据客厅过热情况阻止升温。",
           "erv_switch": "仅选择确实允许温控系统开关的新风设备。",
-          "humidifier": "可选。天冷时临时压低加湿器目标，防止窗户结露。需要同时选择天气。新装默认关闭。",
-          "preheat_cap": "只限制回家预热，不改变夜间和低温保护上限。"
+          "humidifier": "可选。需同时选择天气。冷天湿度上限初始为关闭，建议先用「仅记录」观察。",
+          "preheat_cap": "只限制回家预热，不改变夜间和低温保护上限。",
+          "localized_entities": "使用稳定的状态码，界面显示对应语言。切换前请核对选择器动作、状态触发器和属性模板。旧 YAML 辅助实体的取值保持不变。",
+          "bedroom_sensor": "选择独立的摄氏温度传感器。建议每 10 分钟内至少上报一次。",
+          "weather": "制热可不选。加湿器调节需要天气实体提供室外温度。"
         }
       }
     },
@@ -88,11 +96,14 @@
           "wake": "结束并恢复原设定",
           "first_priority": "切换前优先房间",
           "second_priority": "切换后优先房间"
+        },
+        "data_description": {
+          "switch": "例如从 21:00 调控到次日 07:00，切换时间 01:00 指次日凌晨。"
         }
       },
       "comfort": {
         "title": "舒适温度与手动优先 · 3/3",
-        "description": "离家、回家填恒温器设定，睡眠范围填卧室实测温度。待行程和恢复结束，选择「暂停」与「仅本地」后保存。保存后保持暂停。",
+        "description": "当前回家预热设定上限为 {preheat_cap}°C。可在「重新配置」中调整。请等行程和恢复结束，再选择「暂停」和「仅本地」后保存。保存后仍为暂停。",
         "data": {
           "away": "离家保温",
           "home": "回家设定",
@@ -103,9 +114,13 @@
           "manual_minutes": "手动调整后暂停夜间调节"
         },
         "data_description": {
-          "home": "额外预热仍受设备页「重新配置」中的预热上限约束。",
+          "home": "到家时的恒温器设定。不能超过回家预热上限。",
           "living_limit": "客厅达到对应上限时阻止继续升温。需要独立的客厅传感器。",
-          "manual_minutes": "只影响夜间调节，加湿器的手动让出时间保持 30 分钟。"
+          "manual_minutes": "只影响夜间调节，加湿器的手动让出时间保持 30 分钟。",
+          "away": "离家时的恒温器设定。应低于回家设定。",
+          "sleep_low": "卧室实测温度的目标下限。",
+          "sleep_high": "卧室实测温度的目标上限。应高于下限。",
+          "bedroom_limit": "卧室优先时仍按客厅实测温度拦截升温。"
         }
       }
     },
@@ -131,6 +146,585 @@
         "bedroom": "卧室",
         "living_room": "客厅"
       }
+    }
+  },
+  "entity": {
+    "select": {
+      "control": {
+        "name": "温控模式",
+        "state": {
+          "paused": "暂停",
+          "automatic": "自动"
+        }
+      },
+      "ai": {
+        "name": "预热和夜间建议",
+        "state": {
+          "local": "仅本地",
+          "openai": "OpenAI",
+          "claude": "Claude",
+          "gemini": "Gemini"
+        }
+      },
+      "humidifier_control": {
+        "name": "加湿器调节",
+        "state": {
+          "off": "关闭",
+          "record_only": "仅记录",
+          "automatic": "自动"
+        }
+      },
+      "window_type": {
+        "name": "窗户类型",
+        "state": {
+          "double_pane": "老式双层",
+          "low_e": "Low-E"
+        }
+      }
+    },
+    "button": {
+      "departure": {
+        "name": "最后一人离家"
+      },
+      "arrival": {
+        "name": "第一人到家"
+      }
+    },
+    "datetime": {
+      "return": {
+        "name": "本次预计到家"
+      }
+    },
+    "number": {
+      "cap_correction": {
+        "name": "冷天上限修正"
+      }
+    },
+    "sensor": {
+      "heating_status": {
+        "name": "卧室回家预热状态",
+        "state": {
+          "waiting_departure": "等待离家",
+          "paused": "已暂停",
+          "home_restored": "实际到家，已恢复回家设定",
+          "home_waiting": "实际到家 · 等待新的恒温器回读",
+          "range_invalid": "恒温器温度范围异常 · 保留原设定",
+          "home_unconfirmed": "到家恢复设定未获确认，本次停止",
+          "home_requested": "实际到家，已请求回家设定",
+          "trip_expired": "离家记录已过期",
+          "departure_waiting_home": "本次离家未执行，仍在等待回家设定的回读",
+          "trip_replaced": "再次离家 · 上次行程结束",
+          "departure_incomplete": "再次离家 · 温控回读不足",
+          "departure_invalid": "离家通知未执行 · 请核对制热模式和温控范围",
+          "departure_waiting": "已记录离家 · 等待温控回读",
+          "departure_timeout": "离家通知未执行 · 温控回读超时",
+          "departure_limit": "离家通知未执行 · 温控上限低于离家设定",
+          "setback_cancelled": "离家保温未启动 · 控温状态已变化",
+          "setback_yielded": "离家保温已让出控制",
+          "home_maintained": "实际到家，维持当前设定",
+          "setback_unconfirmed": "离家保温未获确认 · 本次停止",
+          "early_return": "已手动或提前回家",
+          "yielded": "已让出控制",
+          "ventilation_off_unconfirmed": "新风关闭未获确认 · 今晚不再控制新风",
+          "ventilation_on_unconfirmed": "新风开回未获确认 · 继续重试，请查看新风开关",
+          "preheat_restore_failed": "回家预热后恢复设定未获确认，本次停止",
+          "night_restore_failed": "夜间恢复原设定未获确认 · 本次停止",
+          "night_control_failed": "夜间调控未获确认 · 本次停止",
+          "cold_handoff": "已到预计到家时间 · 低温加热接续",
+          "away_pending": "已离家，等待恒温器确认离家设定",
+          "cold_offline": "低温加热 · 等待恒温器上线",
+          "thermostat_offline": "等待恒温器上线",
+          "manual_setpoint": "手动确认设定 · 已让出控制",
+          "range_pending": "等待恒温器回传温控范围",
+          "preheat_finished": "预热结束，维持当前设定",
+          "preheating": "正在预热，恒温器已确认设定",
+          "away_no_eta": "离家保温 · 等待指定到家时间",
+          "eta_unconfirmed": "超过预计到家时间 · 恒温器未确认",
+          "eta_passed": "已过预计到家时间",
+          "away_waiting": "离家保温 · 等待预热",
+          "room_missing": "卧室读数缺失 · 固定提前一小时",
+          "thermostat_pending": "等待恒温器确认",
+          "thermostat_unconfirmed": "恒温器未确认 · 本次停止",
+          "cold_paused": "手动暂停 · 保留当前设定",
+          "cold_yielded": "低温加热已让出控制",
+          "cold_range_pending": "低温加热 · 等待恒温器完整回读",
+          "cold_to_home": "到家时临时升温未获确认 · 接续回家设定",
+          "cold_stopped": "低温加热未获确认 · 本次停止",
+          "preheat_handoff": "等待恒温器确认后交接回家预热",
+          "cold_recovered": "低温加热结束 · 已回温",
+          "cold_sensor_lost": "卧室读数中断 · 结束临时加热",
+          "cold_heating": "低温临时加热中",
+          "cold_no_longer_needed": "低温加热未获确认 · 条件已结束",
+          "cold_pending": "低温加热 · 等待恒温器确认",
+          "cold_restoring": "低温加热 · 等待确认恢复设定",
+          "cold_restore_stopped": "临时设定恢复未获确认 · 本次停止",
+          "cold_restore_failed": "临时设定恢复未获确认",
+          "cold_failed": "低温加热未获确认",
+          "other": "请查看温控详情"
+        },
+        "state_attributes": {
+          "version": {
+            "name": "版本"
+          },
+          "updated_at": {
+            "name": "状态更新时间"
+          },
+          "learned_trips": {
+            "name": "已学习行程数"
+          },
+          "lead_corrections": {
+            "name": "分档提前量修正 (分钟)"
+          },
+          "night_mode": {
+            "name": "夜间调控模式",
+            "state": {
+              "automatic": "自动调控",
+              "hold": "已让出",
+              "record_only": "仅记录"
+            }
+          },
+          "night_at": {
+            "name": "夜间调控时间"
+          },
+          "resume_at": {
+            "name": "夜间调控恢复时间"
+          },
+          "presence": {
+            "name": "居住状态",
+            "state": {
+              "home": "有人在家",
+              "away": "全家离家",
+              "undetermined": "未知"
+            }
+          },
+          "cold_threshold_c": {
+            "name": "卧室低温启动线 (°C)"
+          },
+          "recovery_threshold_c": {
+            "name": "卧室回温结束线 (°C)"
+          },
+          "last_arrival_at": {
+            "name": "最近实际到家时间"
+          },
+          "arrival_room_c": {
+            "name": "实际到家卧温 (°C)"
+          },
+          "range_status": {
+            "name": "温控范围回读",
+            "state": {
+              "pending": "等待恒温器回传温控范围"
+            }
+          },
+          "warming_progress": {
+            "name": "回温确认进度"
+          },
+          "cold_progress": {
+            "name": "低温启动进度"
+          },
+          "bedroom_c": {
+            "name": "卧室实测 (°C)"
+          },
+          "wall_minus_bedroom_c": {
+            "name": "墙温比卧室高 (°C)"
+          },
+          "wall_minus_target_c": {
+            "name": "墙温减制热设定 (°C)"
+          },
+          "living_minus_bedroom_c": {
+            "name": "客厅比卧室高 (°C)"
+          },
+          "restore_target_c": {
+            "name": "临时加热恢复设定 (°C)"
+          },
+          "rearm_condition": {
+            "name": "低温加热重新待命条件",
+            "state": {
+              "warm": "卧温至少 21°C 持续 10 分钟"
+            }
+          },
+          "rearm_at": {
+            "name": "低温加热最迟重新待命"
+          },
+          "cold_skip": {
+            "name": "低温加热未启动原因",
+            "state": {
+              "missing_wall": "恒温器墙温读数缺失",
+              "outside_range": "温控上限超出设备范围",
+              "at_limit": "制热设定已达临时加热上限"
+            }
+          },
+          "expected_return": {
+            "name": "预计到家"
+          },
+          "lead_minutes": {
+            "name": "预计提前 (分钟)"
+          },
+          "weather_adjustment": {
+            "name": "天气修正 (分钟)"
+          },
+          "forecast_c": {
+            "name": "预计卧室温度 (°C)"
+          },
+          "forecast_issued": {
+            "name": "预测签发"
+          },
+          "forecast_due": {
+            "name": "预测到期"
+          },
+          "goal_c": {
+            "name": "本次卧室目标 (°C)"
+          },
+          "heat_target_c": {
+            "name": "本次制热设定 (°C)"
+          },
+          "elapsed_minutes": {
+            "name": "已预热 (分钟)"
+          },
+          "first_21_minutes": {
+            "name": "首次达到21°C (分钟)"
+          },
+          "first_23_5_minutes": {
+            "name": "首次达到23.5°C (分钟)"
+          },
+          "first_goal_minutes": {
+            "name": "首次达到本次目标 (分钟)"
+          },
+          "bedroom_delta_c": {
+            "name": "卧室30分钟温升 (°C)"
+          },
+          "living_delta_c": {
+            "name": "客厅30分钟温升 (°C)"
+          },
+          "change_c": {
+            "name": "本次实测温升 (°C)"
+          },
+          "last_source": {
+            "name": "上次加热 · 来源",
+            "state": {
+              "cold": "低温临时加热",
+              "scheduled": "回家预热"
+            }
+          },
+          "last_ended_at": {
+            "name": "上次加热 · 结束"
+          },
+          "last_result": {
+            "name": "上次加热 · 结果",
+            "state": {
+              "waiting_departure": "等待离家",
+              "paused": "已暂停",
+              "home_restored": "实际到家，已恢复回家设定",
+              "home_waiting": "实际到家 · 等待新的恒温器回读",
+              "range_invalid": "恒温器温度范围异常 · 保留原设定",
+              "home_unconfirmed": "到家恢复设定未获确认，本次停止",
+              "home_requested": "实际到家，已请求回家设定",
+              "trip_expired": "离家记录已过期",
+              "departure_waiting_home": "本次离家未执行，仍在等待回家设定的回读",
+              "trip_replaced": "再次离家 · 上次行程结束",
+              "departure_incomplete": "再次离家 · 温控回读不足",
+              "departure_invalid": "离家通知未执行 · 请核对制热模式和温控范围",
+              "departure_waiting": "已记录离家 · 等待温控回读",
+              "departure_timeout": "离家通知未执行 · 温控回读超时",
+              "departure_limit": "离家通知未执行 · 温控上限低于离家设定",
+              "setback_cancelled": "离家保温未启动 · 控温状态已变化",
+              "setback_yielded": "离家保温已让出控制",
+              "home_maintained": "实际到家，维持当前设定",
+              "setback_unconfirmed": "离家保温未获确认 · 本次停止",
+              "early_return": "已手动或提前回家",
+              "yielded": "已让出控制",
+              "ventilation_off_unconfirmed": "新风关闭未获确认 · 今晚不再控制新风",
+              "ventilation_on_unconfirmed": "新风开回未获确认 · 继续重试，请查看新风开关",
+              "preheat_restore_failed": "回家预热后恢复设定未获确认，本次停止",
+              "night_restore_failed": "夜间恢复原设定未获确认 · 本次停止",
+              "night_control_failed": "夜间调控未获确认 · 本次停止",
+              "cold_handoff": "已到预计到家时间 · 低温加热接续",
+              "away_pending": "已离家，等待恒温器确认离家设定",
+              "cold_offline": "低温加热 · 等待恒温器上线",
+              "thermostat_offline": "等待恒温器上线",
+              "manual_setpoint": "手动确认设定 · 已让出控制",
+              "range_pending": "等待恒温器回传温控范围",
+              "preheat_finished": "预热结束，维持当前设定",
+              "preheating": "正在预热，恒温器已确认设定",
+              "away_no_eta": "离家保温 · 等待指定到家时间",
+              "eta_unconfirmed": "超过预计到家时间 · 恒温器未确认",
+              "eta_passed": "已过预计到家时间",
+              "away_waiting": "离家保温 · 等待预热",
+              "room_missing": "卧室读数缺失 · 固定提前一小时",
+              "thermostat_pending": "等待恒温器确认",
+              "thermostat_unconfirmed": "恒温器未确认 · 本次停止",
+              "cold_paused": "手动暂停 · 保留当前设定",
+              "cold_yielded": "低温加热已让出控制",
+              "cold_range_pending": "低温加热 · 等待恒温器完整回读",
+              "cold_to_home": "到家时临时升温未获确认 · 接续回家设定",
+              "cold_stopped": "低温加热未获确认 · 本次停止",
+              "preheat_handoff": "等待恒温器确认后交接回家预热",
+              "cold_recovered": "低温加热结束 · 已回温",
+              "cold_sensor_lost": "卧室读数中断 · 结束临时加热",
+              "cold_heating": "低温临时加热中",
+              "cold_no_longer_needed": "低温加热未获确认 · 条件已结束",
+              "cold_pending": "低温加热 · 等待恒温器确认",
+              "cold_restoring": "低温加热 · 等待确认恢复设定",
+              "cold_restore_stopped": "临时设定恢复未获确认 · 本次停止",
+              "cold_restore_failed": "临时设定恢复未获确认",
+              "cold_failed": "低温加热未获确认",
+              "other": "请查看温控详情"
+            }
+          },
+          "last_ack_at": {
+            "name": "上次加热 · 温控器确认时间"
+          },
+          "last_start_room_c": {
+            "name": "上次加热 · 起始卧温 (°C)"
+          },
+          "last_delta_c": {
+            "name": "上次加热 · 30分钟温升 (°C)"
+          },
+          "last_bedroom_delta_c": {
+            "name": "上次加热 · 卧室30分钟温升 (°C)"
+          },
+          "last_living_delta_c": {
+            "name": "上次加热 · 客厅30分钟温升 (°C)"
+          },
+          "last_goal_c": {
+            "name": "上次加热 · 本次卧室目标 (°C)"
+          },
+          "last_goal_status": {
+            "name": "上次加热 · 达标记录",
+            "state": {
+              "held": "已回温并保持10分钟",
+              "reached": "已达标",
+              "missing": "读数不足",
+              "not_reached": "未达标",
+              "interrupted": "中断"
+            }
+          },
+          "last_first_21_minutes": {
+            "name": "上次加热 · 首次达到21°C (分钟)"
+          },
+          "last_confirmed_minutes": {
+            "name": "上次加热 · 确认持续回温 (分钟)"
+          },
+          "last_arrival_room_c": {
+            "name": "上次加热 · 到家卧温 (°C)"
+          },
+          "last_first_23_5_minutes": {
+            "name": "上次加热 · 首次达到23.5°C (分钟)"
+          },
+          "last_first_goal_minutes": {
+            "name": "上次加热 · 首次达到本次目标 (分钟)"
+          },
+          "remaining_c": {
+            "name": "距本次目标 (°C)"
+          },
+          "setpoint_c": {
+            "name": "状态对应设定 (°C)"
+          },
+          "original_setpoint_c": {
+            "name": "调控前设定 (°C)"
+          },
+          "original_fan": {
+            "name": "调控前风档",
+            "state": {
+              "auto": "自动",
+              "low": "低",
+              "medium": "中",
+              "high": "高"
+            }
+          },
+          "last_setpoint_c": {
+            "name": "上次加热 · 结束设定 (°C)"
+          },
+          "last_detail": {
+            "name": "上次加热 · 详情"
+          },
+          "detail": {
+            "name": "状态详情"
+          },
+          "night_action": {
+            "name": "夜间调控",
+            "state": {
+              "applied": "已请求调整",
+              "suggested": "未调整，仅建议",
+              "unchanged": "维持现状",
+              "unavailable_advice": "未取得建议"
+            }
+          },
+          "night_why": {
+            "name": "未调整原因",
+            "state": {
+              "record_only": "仅记录",
+              "hold": "已让出",
+              "unconfirmed": "指令未获确认 · 今晚停止",
+              "paused": "控制已暂停",
+              "away": "全家离家",
+              "trip": "离家或到家流程进行中",
+              "cold": "低温加热进行中",
+              "pending": "上一条指令待确认",
+              "transition": "恒温器状态变化中",
+              "phase_changed": "夜间时段或优先房间已变化",
+              "thermostat_changed": "恒温器设定已变化",
+              "stop_changed": "收热条件已变化",
+              "unchanged": "无需改动"
+            }
+          },
+          "night_reason": {
+            "name": "夜间调控理由",
+            "state": {
+              "local": "本地规则",
+              "cooling": "本地规则：卧室低于目标或仍在降温",
+              "above": "本地规则：卧室略高于目标",
+              "warm": "本地规则：卧室高于目标",
+              "living_hot": "客厅持续偏热，卧室已达标，暂时收热",
+              "stop_changed": "收热条件已变化",
+              "living_veto": "客厅已达阻升线，取消上调",
+              "room_warm": "卧室已到上限，停止加热等降温",
+              "room_cold": "卧室偏冷，升至可启动制热的设定",
+              "heating_limit": "设定已到上限，等待墙温降低",
+              "raise_blocked": "墙温或客厅已偏高，不再上调"
+            }
+          },
+          "night_threshold_c": {
+            "name": "本次夜间温度阈值 (°C)"
+          },
+          "night_setpoint_c": {
+            "name": "夜间建议设定 (°C)"
+          },
+          "night_fan": {
+            "name": "建议风档",
+            "state": {
+              "auto": "自动",
+              "low": "低",
+              "medium": "中",
+              "high": "高"
+            }
+          },
+          "night_erv": {
+            "name": "建议新风",
+            "state": {
+              "on": "开启",
+              "off": "关闭"
+            }
+          },
+          "night_error": {
+            "name": "未取得建议的原因",
+            "state": {
+              "no_reply": "无可用回答",
+              "limits": "回答超出本地限制"
+            }
+          },
+          "night_limited": {
+            "name": "受本地限制"
+          },
+          "advice": {
+            "name": "建议详情"
+          }
+        }
+      },
+      "humidifier_status": {
+        "name": "加湿器调节状态",
+        "state": {
+          "off": "关闭",
+          "offline": "加湿器离线",
+          "no_owner": "等待加湿器读数",
+          "device_off_auto": "加湿器未开机或不在自动模式",
+          "device_wait": "加湿器回到自动模式未满 30 分钟",
+          "hold": "主人刚改过目标，暂不调整",
+          "waiting_echo": "等待加湿器确认",
+          "retry": "重新发送",
+          "gave_up": "加湿器没有接受新目标",
+          "steady": "无需调整",
+          "spacing": "距上次调整不满 10 分钟",
+          "lower": "压低目标",
+          "restore": "恢复主人的目标",
+          "record_only": "仅记录建议目标"
+        },
+        "state_attributes": {
+          "cap": {
+            "name": "冷天上限 (%)"
+          },
+          "cap_reason": {
+            "name": "上限依据",
+            "state": {
+              "fresh": "室外实测",
+              "kept": "沿用上次实测",
+              "fallback": "天气读数过期，取上次上限与 45% 中的较低值",
+              "missing": "没有可用的室外温度，按 45% 封顶"
+            }
+          },
+          "owner_target": {
+            "name": "主人设定 (%)"
+          },
+          "target": {
+            "name": "计算目标 (%)"
+          },
+          "device_target": {
+            "name": "设备目标 (%)"
+          },
+          "outside_c": {
+            "name": "室外温度 (°C)"
+          },
+          "window_type": {
+            "name": "窗户类型",
+            "state": {
+              "double_pane": "老式双层",
+              "low_e": "Low-E"
+            }
+          },
+          "correction": {
+            "name": "修正 (百分点)"
+          },
+          "hold_until": {
+            "name": "让出结束时间"
+          },
+          "writable": {
+            "name": "允许调整"
+          },
+          "proposed_target": {
+            "name": "建议目标 (%)"
+          },
+          "low_cap": {
+            "name": "室内偏干风险",
+            "state": {
+              "active": "冷天上限低于 45%，室内会偏干。"
+            }
+          },
+          "above_cap": {
+            "name": "目标高于上限",
+            "state": {
+              "active": "加湿器目标高于冷天上限，目前只记录。"
+            }
+          },
+          "retry_limit": {
+            "name": "重试限制",
+            "state": {
+              "active": "两次调整均未获确认，等待目标变化。"
+            }
+          }
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "one_controller": {
+      "message": "请仅配置一个 Bedroom Heat 控制器，并将 Home Assistant 温度单位设为摄氏度。"
+    },
+    "distinct_sensors": {
+      "message": "请为卧室与客厅选择不同的温度传感器。"
+    },
+    "restore_mapping": {
+      "message": "请恢复 Bedroom Heat 原有的设备映射，再完成尚未结束的操作。"
+    },
+    "waiting_helpers": {
+      "message": "正在等待原有的五个辅助实体。迁移前请先选择「暂停」和「仅本地」。"
+    },
+    "duplicate_controller": {
+      "message": "已有一个 Bedroom Heat 控制器。"
+    },
+    "enable_controls": {
+      "message": "请启用 Bedroom Heat 的全部五个控件，再重新加载集成。"
+    },
+    "status_failed": {
+      "message": "温控状态启动失败。请确认已启用该实体且原有设备可用。"
     }
   }
 }

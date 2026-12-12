@@ -6,11 +6,13 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from unittest import TestCase
 
 DOMAIN = "bedroom_heat"
 ROOT = Path(__file__).resolve().parent
 DEVICES = {"thermostat": "climate.fixture", "bedroom_sensor": "sensor.bedroom"}
-SETTINGS = {**DEVICES, "living_sensor": "sensor.living", "preheat_cap": 25.5}
+# Preserve the original raw state assertions for installations that keep legacy values.
+SETTINGS = {**DEVICES, "living_sensor": "sensor.living", "preheat_cap": 25.5, "localized_entities": False}
 HUMIDIFIER = {"humidity": 55, "current_humidity": 50, "mode": "auto", "min_humidity": 1, "max_humidity": 70,
               "available_modes": ["auto", "sleep", "manual_1", "manual_2", "manual_3", "manual_4", "manual_5"]}
 BASE = """homeassistant:
@@ -73,7 +75,131 @@ async def exercise(case):
                                           {"entity_id": entity_id, **args}, blocking=True)
             await hass.async_block_till_done()
 
-        if case == "preferences":
+        if case in ("localized", "localized_restart"):
+            hass.states.async_set("weather.fixture", "cloudy", {"temperature": -10, "temperature_unit": "°C"})
+            hass.states.async_set("humidifier.fixture", "on", HUMIDIFIER)
+            devices = {**DEVICES, "weather": "weather.fixture", "humidifier": "humidifier.fixture",
+                       "preheat_cap": 25.5}
+            if case == "localized":
+                result = await submit(await start(), devices)
+                entry = result["result"]
+            else:
+                entry, = entries.async_entries(DOMAIN)
+                await hass.config.async_update(language="zh-Hans")
+                await hass.async_block_till_done()
+                # Both status entities started before the first reload. A stale
+                # cancellation of a fired startup listener logs a core error.
+                with TestCase().assertNoLogs("homeassistant.core", level="ERROR"):
+                    assert await entries.async_reload(entry.entry_id)
+                    await hass.async_block_till_done()
+            status = await loaded(entry)
+            assert entry.data.get("localized_entities") is True
+            runtime = entry.runtime_data
+            entities = {**runtime.controls, **runtime.humidifier, "heating_status": status,
+                        "humidifier_status": runtime.humidifier_status}
+            registry = entity_registry.async_get(hass)
+            chinese = case == "localized_restart"
+            assert hass.config.language == ("zh-Hans" if chinese else "en")
+            assert registry.async_get(status._mode).original_name == ("温控模式" if chinese else "Heating control")
+            notifications = []
+
+            async def notify(call):
+                notifications.append(dict(call.data))
+
+            hass.services.async_register("persistent_notification", "create", notify)
+            status._alert("已暂停", status._now())
+            status._alert("夜间恢复原设定未获确认 · 本次停止 · 调控前为 24.5°C low", status._now())
+            await hass.async_block_till_done()
+            notice, = notifications
+            assert notice["notification_id"] == "bedroom_heat_alert"
+            assert "24.5" in notice["message"] and ("低" if chinese else "Low") in notice["message"]
+            assert ("未获确认" if chinese else "confirm") in notice["message"].lower()
+            assert ("卧室" if chinese else "Bedroom Heat") in notice["title"]
+            for language in ("en", "zh-Hans"):
+                errors = await translation.async_get_translations(hass, language, "exceptions", {DOMAIN})
+                assert errors[f"component.{DOMAIN}.exceptions.enable_controls.message"]
+                texts = await translation.async_get_translations(hass, language, "entity", {DOMAIN})
+                for key, entity in entities.items():
+                    record = registry.async_get(entity.entity_id)
+                    assert record.translation_key == key and record.has_entity_name, key
+                    domain = entity.entity_id.split(".")[0]
+                    prefix = f"component.{DOMAIN}.entity.{domain}.{key}"
+                    assert texts[prefix + ".name"]
+                    for option in getattr(entity, "options", []) or []:
+                        assert texts[prefix + ".state." + option], (language, key, option)
+                assert texts[f"component.{DOMAIN}.entity.select.control.state.automatic"] == (
+                    "Automatic" if language == "en" else "自动")
+            assert hass.states.is_state(status._mode, "paused") and hass.states.is_state(status._ai, "local")
+            assert hass.states.is_state(status.entity_id, "paused")
+            assert hass.states.is_state(runtime.humidifier_status.entity_id, "off")
+            assert status.can_reconfigure() and not calls
+            if case == "localized":
+                for provider, key in (("anthropic", "claude"), ("openai_conversation", "openai")):
+                    task = registry.async_get_or_create("ai_task", provider, key, suggested_object_id=key)
+                    hass.states.async_set(task.entity_id, "unknown", {"supported_features": 1})
+                assert not status._ai_entities("local") and not status._ai_entities("Claude")
+                assert status._ai_entities("openai") == ["ai_task.openai", "ai_task.claude"]
+                assert status._ai_entities("claude") == ["ai_task.claude", "ai_task.openai"]
+                await invoke(entities["window_type"].entity_id, "select_option", option="low_e")
+                assert entry.options["window_type"] == "Low-E"
+                await invoke(entities["humidifier_control"].entity_id, "select_option", option="record_only")
+                await runtime.humidifier_status.evaluate()
+                hs = hass.states.get(runtime.humidifier_status.entity_id)
+                assert hs.attributes["window_type"] == "low_e" and not calls
+                await invoke(status._ai, "select_option", option="claude")
+                assert not status.can_reconfigure() and entry.options["ai"] == "Claude"
+                await invoke(status._ai, "select_option", option="local")
+                hass.states.async_set("climate.fixture", "heat", {
+                    "current_temperature": 23.0, "target_temp_low": 24.0, "target_temp_high": 31})
+                await invoke(status._mode, "select_option", option="automatic")
+                assert status._automatic_heat() and not status.can_reconfigure()
+                await invoke(status._departure, "press")
+                assert len(calls) == 1 and calls[0][2]["target_temp_low"] == 21.5, calls
+                assert hass.states.get(status.entity_id).attributes["presence"] == "away"
+                hass.states.async_set("climate.fixture", "heat", {
+                    "current_temperature": 23.0, "target_temp_low": 21.5, "target_temp_high": 31})
+                await hass.async_block_till_done()
+                await invoke(status._mode, "select_option", option="paused")
+                assert not status._automatic_heat()
+                await invoke(entities["humidifier_control"].entity_id, "select_option", option="off")
+                entity_registry.async_get(hass).async_update_entity(status._mode, new_entity_id="select.renamed_mode")
+                await loaded(entry)
+            else:
+                assert status._mode == "select.renamed_mode"
+                assert hass.states.is_state(entities["window_type"].entity_id, "low_e")
+                assert entry.options["control"] == "暂停" and entry.options["ai"] == "仅本地"
+                assert not calls
+        elif case == "localized_upgrade":
+            entry = (await submit(await start(), SETTINGS))["result"]
+            status = await loaded(entry)
+            registry = entity_registry.async_get(hass)
+            registry.async_update_entity(status._mode, new_entity_id="select.custom_heating")
+            # Simulate an existing entry saved before the display setting existed.
+            await loaded(entry)
+            entries.async_update_entry(entry, data={k: v for k, v in entry.data.items() if k != "localized_entities"})
+            assert await entries.async_reload(entry.entry_id)
+            status = await loaded(entry)
+            original_id = status.entity_id
+            assert hass.states.is_state(status._mode, "暂停") and hass.states.is_state(original_id, "已暂停")
+            ctx = {"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+            form = await flow.async_init(DOMAIN, context=ctx)
+            field = next(k for k in form["data_schema"].schema if str(k) == "localized_entities")
+            assert field.default() is False
+            await invoke(status._ai, "select_option", option="Claude")
+            form = await submit(form, SETTINGS | {"localized_entities": True})
+            assert form["errors"]["base"] == "busy" and "localized_entities" not in entry.data
+            await invoke(status._ai, "select_option", option="仅本地")
+            for localized in (True, False):
+                result = await submit(form, SETTINGS | {"localized_entities": localized})
+                assert result["reason"] == "reconfigure_successful", result
+                status = await loaded(entry)
+                assert status._mode == "select.custom_heating" and status.entity_id == original_id
+                assert hass.states.is_state(status._mode, "paused" if localized else "暂停")
+                assert hass.states.is_state(original_id, "paused" if localized else "已暂停")
+                assert status.can_reconfigure() and not calls
+                if localized:
+                    form = await flow.async_init(DOMAIN, context=ctx)
+        elif case == "preferences":
             hass.states.async_set("weather.fixture", "cloudy", {"temperature": -10, "temperature_unit": "°C"})
             hass.states.async_set("humidifier.fixture", "on", HUMIDIFIER)
             devices = SETTINGS | {"weather": "weather.fixture", "humidifier": "humidifier.fixture", "preheat_cap": 24.5}
@@ -91,6 +217,9 @@ async def exercise(case):
                     for field in current["data_schema"].schema:
                         assert texts[prefix + str(field)]
                     assert texts["component.bedroom_heat.options.error.busy"]
+                    if current["step_id"] == "comfort":
+                        description = texts["component.bedroom_heat.options.step.comfort.description"]
+                        assert "24.5" in description.format(**current["description_placeholders"])
 
             await check_labels(form)
             for language in ("en", "zh-Hans"):
@@ -113,6 +242,7 @@ async def exercise(case):
             assert form["errors"].get("base") and form["step_id"] == "night", form
             form = await step(window)
             assert form["step_id"] == "comfort" and not entry.options.get("preferences")
+            assert form["description_placeholders"]["preheat_cap"] == "24.5"
             await check_labels(form)
             form = await step(temps | {"sleep_high": 21.0})
             assert form["errors"].get("base") and not entry.options.get("preferences")
@@ -217,11 +347,16 @@ async def exercise(case):
             assert not calls
             await invoke(status._mode, "select_option", option="暂停")
             assert not status._trip
-        elif case == "yaml_preferences":
+        elif case in ("yaml_preferences", "yaml_localized"):
             assert (await start())["reason"] == "yaml_active" and not calls
+            if case == "yaml_localized":
+                control, = [s for s in hass.states.async_all("sensor") if "learned_trips" in s.attributes]
+                assert control.state == "paused"
             await invoke("input_select.bedroom_heat_control", "select_option", option="自动")
             await invoke("input_button.bedroom_heat_departure", "press")
             assert len(calls) == 1 and calls[0][2]["target_temp_low"] == 20
+            if case == "yaml_localized":
+                assert hass.states.get(control.entity_id).attributes["presence"] == "away"
             saved = await store.async_load()
             assert saved["preferences"]["returns"] == {"fri": "16:30"}
             assert saved["preferences"]["home"] == 23 and saved["preferences"]["manual_minutes"] == 45
@@ -295,12 +430,14 @@ async def exercise(case):
             await loaded(entry)
             assert hass.states.is_state(entry.runtime_data.humidifier["humidifier_control"].entity_id, "关闭")
             assert not calls
-        elif case == "migrate_humidifier":
+        elif case in ("migrate_humidifier", "migrate_localized"):
+            localized = case == "migrate_localized"
             assert (await store.async_load())["samples"] == 7
             hass.states.async_set("humidifier.fixture", "on", HUMIDIFIER)
             hass.states.async_set("weather.fixture", "cloudy", {"temperature": -10.0, "temperature_unit": "°C"})
             result = await submit(await start(), SETTINGS | {
-                "reuse_helpers": True, "weather": "weather.fixture", "humidifier": "humidifier.fixture"})
+                "reuse_helpers": True, "weather": "weather.fixture", "humidifier": "humidifier.fixture",
+                "localized_entities": localized})
             assert result["type"] == "create_entry", result.get("errors")
             status = await loaded(result["result"])
             runtime = result["result"].runtime_data
@@ -309,6 +446,13 @@ async def exercise(case):
                 runtime.humidifier[key].entity_id for key in ("humidifier_control", "window_type")}
             assert len(hass.states.async_all("select")) == 2
             assert hass.states.get(runtime.humidifier["cap_correction"].entity_id)
+            assert hass.states.is_state(status.entity_id, "paused" if localized else "已暂停")
+            assert hass.states.is_state(runtime.humidifier["humidifier_control"].entity_id,
+                                        "off" if localized else "关闭")
+            assert status.can_reconfigure() and status._samples == 7
+            await invoke(status._mode, "select_option", option="自动")
+            assert status._automatic_heat() and runtime.humidifier_status._heating() == "自动"
+            await invoke(status._mode, "select_option", option="暂停")
             await entries.async_remove(result["result"].entry_id)
             await hass.async_block_till_done()
             assert hass.states.is_state(status._mode, "暂停") and not calls
@@ -404,7 +548,8 @@ async def exercise(case):
 def run():
     for cases in (("new", "restart"), ("yaml", "migrate", "rollback"), ("humidifier",),
                   ("yaml", "migrate_humidifier"), ("preferences", "preferences_restart"),
-                  ("preferences_guards",), ("yaml_preferences",)):
+                  ("preferences_guards",), ("yaml_preferences",), ("localized", "localized_restart"),
+                  ("localized_upgrade",), ("yaml", "migrate_localized"), ("yaml_localized",)):
         with TemporaryDirectory(prefix="bedroom-ui-") as directory:
             dest = Path(directory)
             shutil.copytree(ROOT / "custom_components" / DOMAIN, dest / "custom_components" / DOMAIN)
@@ -413,11 +558,11 @@ def run():
             example = (example.replace("climate.example_heating", DEVICES["thermostat"])
                        .replace("sensor.example_bedroom_temperature", DEVICES["bedroom_sensor"]))
             for case in cases:
-                helpers = example.split("\nsensor:")[0] if case in ("migrate", "migrate_humidifier") else ""
+                helpers = example.split("\nsensor:")[0] if case.startswith("migrate") else ""
                 if case in ("yaml", "rollback"):
                     helpers = example
-                elif case == "yaml_preferences":
-                    helpers = example + """
+                elif case in ("yaml_preferences", "yaml_localized"):
+                    helpers = example + ("\n    localized_entities: true" if case == "yaml_localized" else "") + """
     preferences:
       returns: {fri: "16:30"}
       away: 20

@@ -15,7 +15,7 @@ from homeassistant import bootstrap
 from homeassistant.runner import RuntimeConfig
 from homeassistant.util import dt as dt_util
 
-from custom_components.bedroom_heat import sensor as controller
+from custom_components.bedroom_heat import presentation, sensor as controller
 from custom_components.bedroom_heat.sensor import CLIMATE, ETA, MODE, ROOM
 
 # These cases run the trip state machine at the base 24°C. test_preheat_target covers a raised preheat.
@@ -77,6 +77,15 @@ class Fixture:
         self.at(minute)
         await self.controller._tick(self.now)
         await self.hass.async_block_till_done()
+        # Check the translated view of the same real decisions, without sending a
+        # second set of commands or changing the legacy fixture's state.
+        status = self.controller
+        code, _ = presentation.heating_state(status.native_value)
+        assert code != "other", status.native_value
+        log = status._night.decisions
+        view = presentation.heating_attributes(status.extra_state_attributes, log[-1] if log else None)
+        assert view.get("last_result") != "other", view.get("last_detail")
+        assert "presence" in view and "version" in view
 
     async def room(self, minute, value, *, tick=True, age=0):
         self.at(minute)

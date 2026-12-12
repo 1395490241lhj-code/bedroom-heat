@@ -10,9 +10,9 @@ async def async_setup_entry(hass, entry):
 
     config = entry.data
     if DOMAIN in hass.data or hass.config.units.temperature_unit != "°C":
-        raise ConfigEntryError("Bedroom Heat requires one controller and Celsius units.")
+        raise ConfigEntryError(translation_domain=DOMAIN, translation_key="one_controller")
     if config.get("living_sensor") == config["bedroom_sensor"]:
-        raise ConfigEntryError("Choose distinct temperature sensors.")
+        raise ConfigEntryError(translation_domain=DOMAIN, translation_key="distinct_sensors")
     store = Store(hass, 1, "bedroom_heat.trip")
     saved = await store.async_load() or {}
     problem = check_store(saved, config, entry.entry_id)
@@ -20,12 +20,12 @@ async def async_setup_entry(hass, entry):
     replace = (problem == "mapping_conflict" and "replace_bindings" in config
                and saved["bindings"] == config["replace_bindings"])
     if problem and not replace:
-        raise ConfigEntryError("Restore the original Bedroom Heat mapping and finish pending operations.")
+        raise ConfigEntryError(translation_domain=DOMAIN, translation_key="restore_mapping")
     legacy = config.get("reuse_helpers", False)
     if legacy and not legacy_ready(hass, migrating=replace or saved.get("controller_id") != entry.entry_id):
-        raise ConfigEntryNotReady("Waiting for the five original helpers. Migrate paused and local only.")
+        raise ConfigEntryNotReady(translation_domain=DOMAIN, translation_key="waiting_helpers")
     if DOMAIN in hass.data:
-        raise ConfigEntryError("Another Bedroom Heat controller is already configured.")
+        raise ConfigEntryError(translation_domain=DOMAIN, translation_key="duplicate_controller")
     hass.data[DOMAIN] = entry.entry_id
     entry.runtime_data = runtime = Runtime()
     try:
@@ -37,7 +37,7 @@ async def async_setup_entry(hass, entry):
                     not entity.entity_id or not (state := hass.states.get(entity.entity_id))
                     or state.state == "unavailable" or state.attributes.get("restored")
                     for entity in runtime.controls.values())):
-                raise ConfigEntryError("Enable all five Bedroom Heat controls and reload.")
+                raise ConfigEntryError(translation_domain=DOMAIN, translation_key="enable_controls")
 
             @callback
             def control_changed(event):
@@ -57,7 +57,7 @@ async def async_setup_entry(hass, entry):
         await hass.config_entries.async_forward_entry_setups(entry, ("sensor",))
         runtime.loaded.append(("sensor",))
         if runtime.status is None or not runtime.status.installed:
-            raise ConfigEntryError("Bedroom Heat status failed to load. Check its entity and stored mapping.")
+            raise ConfigEntryError(translation_domain=DOMAIN, translation_key="status_failed")
     except BaseException:
         await async_unload_entry(hass, entry)
         raise

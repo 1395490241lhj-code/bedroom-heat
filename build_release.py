@@ -12,8 +12,8 @@ COMPONENT = ROOT / "custom_components" / "bedroom_heat"
 FILES = (
     "__init__.py", "boost.py", "button.py", "cold_policy.py", "config.py", "config_flow.py",
     "controls.py", "datetime.py", "humidifier_control.py", "humidifier_core.py", "humidity_policy.py",
-    "night.py", "number.py", "observations.py", "policy.py", "preferences.py", "presence.py", "records.py", "select.py",
-    "sensor.py", "settings.py", "manifest.json", "strings.json",
+    "night.py", "number.py", "observations.py", "policy.py", "preferences.py", "presence.py", "presentation.py",
+    "records.py", "select.py", "sensor.py", "settings.py", "manifest.json", "strings.json",
     "translations/en.json", "translations/zh-Hans.json", "brand/icon.png", "brand/icon@2x.png",
 )
 ASSET = "bedroom_heat.zip"
@@ -51,21 +51,31 @@ def check_metadata(files):
         raise ValueError("English translation and strings.json differ")
 
     def labels(node, path=()):
-        if isinstance(node, dict):
+        if isinstance(node, dict) and node:
             for key, item in node.items():
+                if not re.fullmatch(r"[a-z0-9_-]+", key):
+                    raise ValueError(f"Invalid translation key: {key}")
                 yield from labels(item, (*path, key))
         elif isinstance(node, str) and node.strip():
-            yield path
+            yield path, tuple(sorted(re.findall(r"\{([^{}]+)\}", node)))
+        else:
+            raise ValueError(f"Empty or invalid translation: {'.'.join(path)}")
 
-    expected = set(labels(json.loads(files["strings.json"])))
+    expected = dict(labels(json.loads(files["strings.json"])))
+    if expected.get(("options", "step", "comfort", "description")) != ("preheat_cap",):
+        raise ValueError("Missing comfort form preheat ceiling")
     for language in ("en", "zh-Hans"):
         translations = json.loads(files[f"translations/{language}.json"])
-        if set(labels(translations)) != expected:
+        if dict(labels(translations)) != expected:
             raise ValueError(f"Missing or unexpected {language} translation")
+        for domain, entities in translations.get("entity", {}).items():
+            for key, entity in entities.items():
+                if "name" not in entity or (domain in ("select", "sensor") and "state" not in entity):
+                    raise ValueError(f"Check {language} entity translation: {domain}.{key}")
         config = translations["config"]
         for step in ("user", "reconfigure"):
             keys = {"thermostat", "bedroom_sensor", "living_sensor", "weather", "erv_switch", "humidifier",
-                    "preheat_cap"}
+                    "preheat_cap", "localized_entities"}
             if step == "user":
                 keys.add("reuse_helpers")
             if set(config["step"][step]["data"]) != keys:

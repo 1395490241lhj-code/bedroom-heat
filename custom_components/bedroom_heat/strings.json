@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Connect Bedroom Heat",
-        "description": "Choose devices already in Home Assistant. New controls start paused (暂停) and local only (仅本地). Check readings before selecting automatic control (自动).",
+        "description": "Choose a thermostat and a separate bedroom sensor. New controls start paused with local decisions only. Check the readings before enabling automatic control.",
         "data": {
           "thermostat": "Thermostat",
           "bedroom_sensor": "Bedroom temperature",
@@ -12,20 +12,24 @@
           "erv_switch": "Ventilation switch",
           "humidifier": "Humidifier",
           "preheat_cap": "Return preheat ceiling",
-          "reuse_helpers": "Keep the five legacy YAML helpers"
+          "reuse_helpers": "Keep the five legacy YAML helpers",
+          "localized_entities": "Translate entity states"
         },
         "data_description": {
           "thermostat": "Heating requires a current temperature and both target bounds.",
           "living_sensor": "Without this reading the controller cannot detect an overheated living room.",
           "erv_switch": "Only select ventilation equipment that this controller may switch on and off.",
-          "humidifier": "Optional. In cold weather the target is lowered to keep windows free of condensation. Requires weather. Starts off (关闭).",
+          "humidifier": "Optional. Select a weather entity as well. The humidity cap starts off and can be tested in Record only mode.",
           "preheat_cap": "Limits return preheating only. Night and cold protection limits stay the same.",
-          "reuse_helpers": "For migration only. Preserve existing buttons, selectors, return time and Apple Home automations."
+          "reuse_helpers": "For migration only. Preserve existing buttons, selectors, return time and Apple Home automations.",
+          "localized_entities": "Uses stable state codes and translated labels. Changing this setting affects select actions, state triggers and attribute templates. Existing YAML helpers keep their values.",
+          "bedroom_sensor": "Use a separate Celsius sensor that reports at least every 10 minutes.",
+          "weather": "Optional for heating. Humidity control requires outdoor temperature from a weather entity."
         }
       },
       "reconfigure": {
         "title": "Reconfigure Bedroom Heat",
-        "description": "Finish any trip and pending recovery, then choose paused (暂停) and local only (仅本地). Clearing an optional device disables that feature.",
+        "description": "Wait for any trip or recovery to finish. Choose Paused and Local only. Clear an optional device to stop using it.",
         "data": {
           "thermostat": "Thermostat",
           "bedroom_sensor": "Bedroom temperature",
@@ -33,14 +37,18 @@
           "weather": "Weather",
           "erv_switch": "Ventilation switch",
           "humidifier": "Humidifier",
-          "preheat_cap": "Return preheat ceiling"
+          "preheat_cap": "Return preheat ceiling",
+          "localized_entities": "Translate entity states"
         },
         "data_description": {
           "thermostat": "Heating requires a current temperature and both target bounds.",
           "living_sensor": "Without this reading the controller cannot detect an overheated living room.",
           "erv_switch": "Only select ventilation equipment that this controller may switch on and off.",
-          "humidifier": "Optional. In cold weather the target is lowered to keep windows free of condensation. Requires weather. Starts off (关闭).",
-          "preheat_cap": "Limits return preheating only. Night and cold protection limits stay the same."
+          "humidifier": "Optional. Select a weather entity as well. The humidity cap starts off and can be tested in Record only mode.",
+          "preheat_cap": "Limits return preheating only. Night and cold protection limits stay the same.",
+          "localized_entities": "Uses stable state codes and translated labels. Changing this setting affects select actions, state triggers and attribute templates. Existing YAML helpers keep their values.",
+          "bedroom_sensor": "Use a separate Celsius sensor that reports at least every 10 minutes.",
+          "weather": "Optional for heating. Humidity control requires outdoor temperature from a weather entity."
         }
       }
     },
@@ -88,11 +96,14 @@
           "wake": "End and restore prior settings",
           "first_priority": "Priority before changeover",
           "second_priority": "Priority after changeover"
+        },
+        "data_description": {
+          "switch": "For a window from 21:00 to 07:00, a changeover at 01:00 is on the following day."
         }
       },
       "comfort": {
         "title": "Comfort and manual override · 3/3",
-        "description": "Away and return are thermostat settings. Sleep limits use the measured bedroom temperature. Finish trips and recovery, pause control and select local only before saving. Control stays paused.",
+        "description": "Your return preheat ceiling is {preheat_cap} °C. To change it, use Reconfigure. Before saving, finish any trip or recovery and choose Paused and Local only. Control stays paused.",
         "data": {
           "away": "Away setpoint",
           "home": "Return setpoint",
@@ -103,9 +114,13 @@
           "manual_minutes": "Pause night control after a manual change"
         },
         "data_description": {
-          "home": "An extra preheat boost is still limited by the ceiling under Reconfigure.",
+          "home": "Thermostat setting on return. Keep it at or below the preheat ceiling.",
           "living_limit": "Further increases are blocked at the applicable limit. Requires a separate living room sensor.",
-          "manual_minutes": "Applies to night control. The humidifier keeps its 30-minute pause."
+          "manual_minutes": "Applies to night control. The humidifier keeps its 30-minute pause.",
+          "away": "Thermostat setting while away. Keep it below the return setpoint.",
+          "sleep_low": "Lower end of the measured bedroom temperature range.",
+          "sleep_high": "Upper end of the measured bedroom temperature range. Set this above the lower target.",
+          "bedroom_limit": "When the bedroom has priority, this is still a limit on the living room temperature."
         }
       }
     },
@@ -131,6 +146,585 @@
         "bedroom": "Bedroom",
         "living_room": "Living room"
       }
+    }
+  },
+  "entity": {
+    "select": {
+      "control": {
+        "name": "Heating control",
+        "state": {
+          "paused": "Paused",
+          "automatic": "Automatic"
+        }
+      },
+      "ai": {
+        "name": "Preheat and night advice",
+        "state": {
+          "local": "Local only",
+          "openai": "OpenAI",
+          "claude": "Claude",
+          "gemini": "Gemini"
+        }
+      },
+      "humidifier_control": {
+        "name": "Humidity control",
+        "state": {
+          "off": "Off",
+          "record_only": "Record only",
+          "automatic": "Automatic"
+        }
+      },
+      "window_type": {
+        "name": "Window type",
+        "state": {
+          "double_pane": "Conventional double glazing",
+          "low_e": "Low-E"
+        }
+      }
+    },
+    "button": {
+      "departure": {
+        "name": "Last person left"
+      },
+      "arrival": {
+        "name": "First person arrived"
+      }
+    },
+    "datetime": {
+      "return": {
+        "name": "Expected return"
+      }
+    },
+    "number": {
+      "cap_correction": {
+        "name": "Cold-weather humidity adjustment"
+      }
+    },
+    "sensor": {
+      "heating_status": {
+        "name": "Heating status",
+        "state": {
+          "waiting_departure": "Waiting for departure",
+          "paused": "Paused",
+          "home_restored": "Home setpoint restored",
+          "home_waiting": "Home, waiting for a fresh thermostat reading",
+          "range_invalid": "Invalid temperature range, original setting kept",
+          "home_unconfirmed": "Home setpoint unconfirmed, retries stopped",
+          "home_requested": "Home setpoint requested",
+          "trip_expired": "Departure expired",
+          "departure_waiting_home": "Departure skipped, home setpoint still unconfirmed",
+          "trip_replaced": "New departure ended the previous trip",
+          "departure_incomplete": "New departure with incomplete thermostat readings",
+          "departure_invalid": "Departure skipped, check heat mode and both target limits",
+          "departure_waiting": "Departure recorded, waiting for thermostat",
+          "departure_timeout": "Departure skipped, thermostat timed out",
+          "departure_limit": "Departure skipped, upper limit below the away setpoint",
+          "setback_cancelled": "Thermostat changed, away setting cancelled",
+          "setback_yielded": "Away control yielded",
+          "home_maintained": "Home, maintaining the current setting",
+          "setback_unconfirmed": "Away setpoint unconfirmed, retries stopped",
+          "early_return": "Manual change or early return",
+          "yielded": "Control yielded",
+          "ventilation_off_unconfirmed": "Ventilation stop unconfirmed, control suspended for this window",
+          "ventilation_on_unconfirmed": "Ventilation restart unconfirmed, check the switch while retries continue",
+          "preheat_restore_failed": "Preheat recovery unconfirmed, retries stopped",
+          "night_restore_failed": "Night restoration unconfirmed, check the original settings",
+          "night_control_failed": "Night adjustment unconfirmed, check the original settings",
+          "cold_handoff": "Expected arrival reached, cold protection continuing",
+          "away_pending": "Waiting for the away setpoint",
+          "cold_offline": "Cold protection waiting for the thermostat to reconnect",
+          "thermostat_offline": "Waiting for thermostat",
+          "manual_setpoint": "Manual setpoint confirmed, control yielded",
+          "range_pending": "Waiting for both temperature limits",
+          "preheat_finished": "Preheating finished, maintaining the setpoint",
+          "preheating": "Preheating at the confirmed setpoint",
+          "away_no_eta": "Away, waiting for a return time",
+          "eta_unconfirmed": "Expected arrival passed without thermostat confirmation",
+          "eta_passed": "Expected arrival passed",
+          "away_waiting": "Away, waiting to preheat",
+          "room_missing": "Bedroom reading missing, using a one-hour lead",
+          "thermostat_pending": "Waiting for thermostat confirmation",
+          "thermostat_unconfirmed": "Thermostat did not confirm, retries stopped",
+          "cold_paused": "Manually paused, current setting kept",
+          "cold_yielded": "Cold protection yielded",
+          "cold_range_pending": "Cold protection waiting for complete readings",
+          "cold_to_home": "Temporary heat unconfirmed, resuming the home setpoint",
+          "cold_stopped": "Cold protection unconfirmed, retries stopped",
+          "preheat_handoff": "Waiting for thermostat before return preheat",
+          "cold_recovered": "Bedroom recovered, cold protection finished",
+          "cold_sensor_lost": "Bedroom readings lost, temporary heating stopped",
+          "cold_heating": "Temporary cold protection active",
+          "cold_no_longer_needed": "Cold protection no longer needed, heating was unconfirmed",
+          "cold_pending": "Cold protection waiting for confirmation",
+          "cold_restoring": "Waiting for cold protection recovery",
+          "cold_restore_stopped": "Temporary heat recovery unconfirmed, retries stopped",
+          "cold_restore_failed": "Temporary heat recovery unconfirmed",
+          "cold_failed": "Temporary heat unconfirmed",
+          "other": "Check the heating details"
+        },
+        "state_attributes": {
+          "version": {
+            "name": "Version"
+          },
+          "updated_at": {
+            "name": "Status updated"
+          },
+          "learned_trips": {
+            "name": "Trips used for learning"
+          },
+          "lead_corrections": {
+            "name": "Lead adjustment by band (min)"
+          },
+          "night_mode": {
+            "name": "Night control",
+            "state": {
+              "automatic": "Automatic",
+              "hold": "On hold",
+              "record_only": "Record only"
+            }
+          },
+          "night_at": {
+            "name": "Last night decision"
+          },
+          "resume_at": {
+            "name": "Night control resumes"
+          },
+          "presence": {
+            "name": "Occupancy",
+            "state": {
+              "home": "Home",
+              "away": "Away",
+              "undetermined": "Unknown"
+            }
+          },
+          "cold_threshold_c": {
+            "name": "Cold protection threshold (°C)"
+          },
+          "recovery_threshold_c": {
+            "name": "Recovery threshold (°C)"
+          },
+          "last_arrival_at": {
+            "name": "Last arrival"
+          },
+          "arrival_room_c": {
+            "name": "Bedroom at arrival (°C)"
+          },
+          "range_status": {
+            "name": "Thermostat range",
+            "state": {
+              "pending": "Waiting for a full thermostat range"
+            }
+          },
+          "warming_progress": {
+            "name": "Time above the recovery threshold (min)"
+          },
+          "cold_progress": {
+            "name": "Time below the cold threshold (min)"
+          },
+          "bedroom_c": {
+            "name": "Bedroom (°C)"
+          },
+          "wall_minus_bedroom_c": {
+            "name": "Wall minus bedroom (°C)"
+          },
+          "wall_minus_target_c": {
+            "name": "Wall minus heat setpoint (°C)"
+          },
+          "living_minus_bedroom_c": {
+            "name": "Living room minus bedroom (°C)"
+          },
+          "restore_target_c": {
+            "name": "Setpoint after temporary heating (°C)"
+          },
+          "rearm_condition": {
+            "name": "Cold protection rearming condition",
+            "state": {
+              "warm": "Bedroom at or above 21 °C for 10 minutes"
+            }
+          },
+          "rearm_at": {
+            "name": "Latest rearming time"
+          },
+          "cold_skip": {
+            "name": "Why cold protection did not start",
+            "state": {
+              "missing_wall": "Wall temperature missing",
+              "outside_range": "Upper limit outside device range",
+              "at_limit": "Temporary heat already at its limit"
+            }
+          },
+          "expected_return": {
+            "name": "Expected return"
+          },
+          "lead_minutes": {
+            "name": "Preheat lead (min)"
+          },
+          "weather_adjustment": {
+            "name": "Weather adjustment (min)"
+          },
+          "forecast_c": {
+            "name": "Bedroom forecast (°C)"
+          },
+          "forecast_issued": {
+            "name": "Forecast issued"
+          },
+          "forecast_due": {
+            "name": "Forecast due"
+          },
+          "goal_c": {
+            "name": "Bedroom target (°C)"
+          },
+          "heat_target_c": {
+            "name": "Heat setpoint (°C)"
+          },
+          "elapsed_minutes": {
+            "name": "Elapsed preheat time (min)"
+          },
+          "first_21_minutes": {
+            "name": "Time to 21 °C (min)"
+          },
+          "first_23_5_minutes": {
+            "name": "Time to 23.5 °C (min)"
+          },
+          "first_goal_minutes": {
+            "name": "Time to target (min)"
+          },
+          "bedroom_delta_c": {
+            "name": "Bedroom change in 30 minutes (°C)"
+          },
+          "living_delta_c": {
+            "name": "Living room change in 30 minutes (°C)"
+          },
+          "change_c": {
+            "name": "Measured temperature change (°C)"
+          },
+          "last_source": {
+            "name": "Last run · heat source",
+            "state": {
+              "cold": "Cold protection",
+              "scheduled": "Return preheat"
+            }
+          },
+          "last_ended_at": {
+            "name": "Last run · end time"
+          },
+          "last_result": {
+            "name": "Last run · outcome",
+            "state": {
+              "waiting_departure": "Waiting for departure",
+              "paused": "Paused",
+              "home_restored": "Home setpoint restored",
+              "home_waiting": "Home, waiting for a fresh thermostat reading",
+              "range_invalid": "Invalid temperature range, original setting kept",
+              "home_unconfirmed": "Home setpoint unconfirmed, retries stopped",
+              "home_requested": "Home setpoint requested",
+              "trip_expired": "Departure expired",
+              "departure_waiting_home": "Departure skipped, home setpoint still unconfirmed",
+              "trip_replaced": "New departure ended the previous trip",
+              "departure_incomplete": "New departure with incomplete thermostat readings",
+              "departure_invalid": "Departure skipped, check heat mode and both target limits",
+              "departure_waiting": "Departure recorded, waiting for thermostat",
+              "departure_timeout": "Departure skipped, thermostat timed out",
+              "departure_limit": "Departure skipped, upper limit below the away setpoint",
+              "setback_cancelled": "Thermostat changed, away setting cancelled",
+              "setback_yielded": "Away control yielded",
+              "home_maintained": "Home, maintaining the current setting",
+              "setback_unconfirmed": "Away setpoint unconfirmed, retries stopped",
+              "early_return": "Manual change or early return",
+              "yielded": "Control yielded",
+              "ventilation_off_unconfirmed": "Ventilation stop unconfirmed, control suspended for this window",
+              "ventilation_on_unconfirmed": "Ventilation restart unconfirmed, check the switch while retries continue",
+              "preheat_restore_failed": "Preheat recovery unconfirmed, retries stopped",
+              "night_restore_failed": "Night restoration unconfirmed, check the original settings",
+              "night_control_failed": "Night adjustment unconfirmed, check the original settings",
+              "cold_handoff": "Expected arrival reached, cold protection continuing",
+              "away_pending": "Waiting for the away setpoint",
+              "cold_offline": "Cold protection waiting for the thermostat to reconnect",
+              "thermostat_offline": "Waiting for thermostat",
+              "manual_setpoint": "Manual setpoint confirmed, control yielded",
+              "range_pending": "Waiting for both temperature limits",
+              "preheat_finished": "Preheating finished, maintaining the setpoint",
+              "preheating": "Preheating at the confirmed setpoint",
+              "away_no_eta": "Away, waiting for a return time",
+              "eta_unconfirmed": "Expected arrival passed without thermostat confirmation",
+              "eta_passed": "Expected arrival passed",
+              "away_waiting": "Away, waiting to preheat",
+              "room_missing": "Bedroom reading missing, using a one-hour lead",
+              "thermostat_pending": "Waiting for thermostat confirmation",
+              "thermostat_unconfirmed": "Thermostat did not confirm, retries stopped",
+              "cold_paused": "Manually paused, current setting kept",
+              "cold_yielded": "Cold protection yielded",
+              "cold_range_pending": "Cold protection waiting for complete readings",
+              "cold_to_home": "Temporary heat unconfirmed, resuming the home setpoint",
+              "cold_stopped": "Cold protection unconfirmed, retries stopped",
+              "preheat_handoff": "Waiting for thermostat before return preheat",
+              "cold_recovered": "Bedroom recovered, cold protection finished",
+              "cold_sensor_lost": "Bedroom readings lost, temporary heating stopped",
+              "cold_heating": "Temporary cold protection active",
+              "cold_no_longer_needed": "Cold protection no longer needed, heating was unconfirmed",
+              "cold_pending": "Cold protection waiting for confirmation",
+              "cold_restoring": "Waiting for cold protection recovery",
+              "cold_restore_stopped": "Temporary heat recovery unconfirmed, retries stopped",
+              "cold_restore_failed": "Temporary heat recovery unconfirmed",
+              "cold_failed": "Temporary heat unconfirmed",
+              "other": "Check the heating details"
+            }
+          },
+          "last_ack_at": {
+            "name": "Last run · thermostat confirmation"
+          },
+          "last_start_room_c": {
+            "name": "Last run · starting bedroom temperature (°C)"
+          },
+          "last_delta_c": {
+            "name": "Last run · 30-minute change (°C)"
+          },
+          "last_bedroom_delta_c": {
+            "name": "Last run · bedroom change in 30 minutes (°C)"
+          },
+          "last_living_delta_c": {
+            "name": "Last run · living room change in 30 minutes (°C)"
+          },
+          "last_goal_c": {
+            "name": "Last run · bedroom target (°C)"
+          },
+          "last_goal_status": {
+            "name": "Last run · target outcome",
+            "state": {
+              "held": "Recovered for 10 minutes",
+              "reached": "Reached",
+              "missing": "Insufficient readings",
+              "not_reached": "Not reached",
+              "interrupted": "Interrupted"
+            }
+          },
+          "last_first_21_minutes": {
+            "name": "Last run · time to 21 °C (min)"
+          },
+          "last_confirmed_minutes": {
+            "name": "Last run · time to confirmed recovery (min)"
+          },
+          "last_arrival_room_c": {
+            "name": "Last run · bedroom at arrival (°C)"
+          },
+          "last_first_23_5_minutes": {
+            "name": "Last run · time to 23.5 °C (min)"
+          },
+          "last_first_goal_minutes": {
+            "name": "Last run · time to target (min)"
+          },
+          "remaining_c": {
+            "name": "Temperature still needed (°C)"
+          },
+          "setpoint_c": {
+            "name": "Setpoint in this update (°C)"
+          },
+          "original_setpoint_c": {
+            "name": "Original setpoint (°C)"
+          },
+          "original_fan": {
+            "name": "Original fan mode",
+            "state": {
+              "auto": "Auto",
+              "low": "Low",
+              "medium": "Medium",
+              "high": "High"
+            }
+          },
+          "last_setpoint_c": {
+            "name": "Last run · final setpoint (°C)"
+          },
+          "last_detail": {
+            "name": "Last run · details"
+          },
+          "detail": {
+            "name": "Status details"
+          },
+          "night_action": {
+            "name": "Night decision",
+            "state": {
+              "applied": "Adjustment requested",
+              "suggested": "Suggested only",
+              "unchanged": "No change",
+              "unavailable_advice": "No usable advice"
+            }
+          },
+          "night_why": {
+            "name": "Why the setting did not change",
+            "state": {
+              "record_only": "Record only",
+              "hold": "Manual hold",
+              "unconfirmed": "Unconfirmed command, stopped for this window",
+              "paused": "Heating paused",
+              "away": "Away",
+              "trip": "Departure or arrival in progress",
+              "cold": "Cold protection active",
+              "pending": "Previous command pending",
+              "transition": "Thermostat state changing",
+              "phase_changed": "Window or priority changed",
+              "thermostat_changed": "Thermostat settings changed",
+              "stop_changed": "Conditions for stopping heat changed",
+              "unchanged": "No change needed"
+            }
+          },
+          "night_reason": {
+            "name": "Reason for the night decision",
+            "state": {
+              "local": "Local rule",
+              "cooling": "Bedroom below target or cooling",
+              "above": "Bedroom slightly above target",
+              "warm": "Bedroom above target",
+              "living_hot": "Living room persistently hot and bedroom comfortable, stopping heat",
+              "stop_changed": "Conditions for stopping heat changed",
+              "living_veto": "Living room at its limit, increase cancelled",
+              "room_warm": "Bedroom reached the upper threshold, stopping heat",
+              "room_cold": "Cold bedroom, raised to the heating threshold",
+              "heating_limit": "Heat setpoint at its limit, waiting for the wall to cool",
+              "raise_blocked": "Wall or living room too warm to raise the setting"
+            }
+          },
+          "night_threshold_c": {
+            "name": "Night threshold (°C)"
+          },
+          "night_setpoint_c": {
+            "name": "Night proposal (°C)"
+          },
+          "night_fan": {
+            "name": "Suggested fan mode",
+            "state": {
+              "auto": "Auto",
+              "low": "Low",
+              "medium": "Medium",
+              "high": "High"
+            }
+          },
+          "night_erv": {
+            "name": "Suggested ventilation",
+            "state": {
+              "on": "On",
+              "off": "Off"
+            }
+          },
+          "night_error": {
+            "name": "Advice unavailable",
+            "state": {
+              "no_reply": "No usable response",
+              "limits": "Response outside local limits"
+            }
+          },
+          "night_limited": {
+            "name": "Local limit applied"
+          },
+          "advice": {
+            "name": "Advice details"
+          }
+        }
+      },
+      "humidifier_status": {
+        "name": "Humidity control status",
+        "state": {
+          "off": "Off",
+          "offline": "Humidifier offline",
+          "no_owner": "Waiting for device readings",
+          "device_off_auto": "Device off or outside automatic mode",
+          "device_wait": "Waiting for 30 minutes in automatic mode",
+          "hold": "Manual change, adjustments on hold",
+          "waiting_echo": "Waiting for confirmation",
+          "retry": "Retrying adjustment",
+          "gave_up": "Humidity target unconfirmed",
+          "steady": "No change needed",
+          "spacing": "Waiting between adjustments",
+          "lower": "Lowering the target",
+          "restore": "Restoring the chosen target",
+          "record_only": "Recording a proposed setting"
+        },
+        "state_attributes": {
+          "cap": {
+            "name": "Cold-weather limit (%)"
+          },
+          "cap_reason": {
+            "name": "Limit based on",
+            "state": {
+              "fresh": "Current outdoor temperature",
+              "kept": "Last valid outdoor temperature",
+              "fallback": "Stale weather, using the lower of the previous limit and 45%",
+              "missing": "No outdoor temperature, limit set to 45%"
+            }
+          },
+          "owner_target": {
+            "name": "Chosen target (%)"
+          },
+          "target": {
+            "name": "Calculated target (%)"
+          },
+          "device_target": {
+            "name": "Device target (%)"
+          },
+          "outside_c": {
+            "name": "Outdoor temperature (°C)"
+          },
+          "window_type": {
+            "name": "Window type",
+            "state": {
+              "double_pane": "Conventional double glazing",
+              "low_e": "Low-E"
+            }
+          },
+          "correction": {
+            "name": "Limit adjustment (percentage points)"
+          },
+          "hold_until": {
+            "name": "Manual hold ends"
+          },
+          "writable": {
+            "name": "Adjustments allowed"
+          },
+          "proposed_target": {
+            "name": "Proposed target (%)"
+          },
+          "low_cap": {
+            "name": "Dry air risk",
+            "state": {
+              "active": "The cold-weather limit is below 45%. Indoor air may feel dry."
+            }
+          },
+          "above_cap": {
+            "name": "Target above the limit",
+            "state": {
+              "active": "The target exceeds the limit. Recording only."
+            }
+          },
+          "retry_limit": {
+            "name": "Retry limit",
+            "state": {
+              "active": "Two attempts failed. Waiting for a different target."
+            }
+          }
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "one_controller": {
+      "message": "Use one Bedroom Heat controller and set Home Assistant to Celsius."
+    },
+    "distinct_sensors": {
+      "message": "Choose different bedroom and living room temperature sensors."
+    },
+    "restore_mapping": {
+      "message": "Restore the original Bedroom Heat devices and finish pending operations."
+    },
+    "waiting_helpers": {
+      "message": "Waiting for the five original helpers. Choose Paused and Local only before migration."
+    },
+    "duplicate_controller": {
+      "message": "Another Bedroom Heat controller is already configured."
+    },
+    "enable_controls": {
+      "message": "Enable all five Bedroom Heat controls and reload the integration."
+    },
+    "status_failed": {
+      "message": "Heating status could not start. Check that the entity is enabled and the original devices are available."
     }
   }
 }

@@ -1339,11 +1339,13 @@ class NightControlTests(BoostControllerFixture):
 
         control = Loaded()
         control._now = lambda: self.f.now
-        control.hass = SimpleNamespace(state="starting", bus=Mock(), config=SimpleNamespace(path=lambda *parts: ":memory:"))
+        control.hass = SimpleNamespace(state="starting", config=SimpleNamespace(path=lambda *parts: ":memory:"))
+        at_started = Mock()
         with patch.multiple(sensor, Store=Store, CoreState=SimpleNamespace(running="running"),
                             async_track_state_change_event=Mock(), async_track_state_report_event=Mock(),
-                            async_track_time_interval=Mock()):
+                            async_track_time_interval=Mock(), async_at_started=at_started):
             await control.async_added_to_hass()
+        at_started.assert_called_once_with(control.hass, control._start)
         self.assertEqual(control._night_session, self.f.saved["night_session"])
         self.assertEqual(control._night_session["now"], {"low": 25.0, "fan": "medium"})
         self.assertEqual(control._night_stop, saved["night_stop"])

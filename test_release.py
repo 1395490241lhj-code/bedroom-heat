@@ -12,6 +12,24 @@ import build_release as release
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_packaging_rejects_mismatched_placeholders_and_invalid_entity_labels(self):
+        for change in ("placeholder", "state", "name", "key"):
+            files = release.runtime_files()
+            for name in ("translations/en.json", "strings.json", "translations/zh-Hans.json"):
+                labels = json.loads(files[name])
+                control = labels["entity"]["select"]["control"]
+                if change == "placeholder" and name == "translations/zh-Hans.json":
+                    labels["options"]["step"]["comfort"]["description"] = "{wrong_key}"
+                elif change == "state":
+                    control["state"]["paused"] = ""
+                elif change == "name":
+                    del control["name"]
+                elif change == "key":
+                    control["state"]["Bad Key"] = "Invalid"
+                files[name] = json.dumps(labels).encode()
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                release.check_metadata(files)
+
     def test_a_missing_options_label_or_priority_translation_blocks_packaging(self):
         for section, key in (("options", "manual_minutes"), ("selector", "living_room")):
             files = release.runtime_files()

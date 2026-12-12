@@ -3,7 +3,7 @@ from homeassistant.components.select import SelectEntity
 
 from .controls import Control
 from .humidity_policy import WINDOW_TYPES
-from .settings import AI_OPTIONS, CONTROL_OPTIONS, HUMIDIFIER_MODES
+from .settings import AI_OPTIONS, CONTROL_OPTIONS, HUMIDIFIER_MODES, choice_values, saved_choice
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -24,10 +24,13 @@ async def async_setup_entry(hass, entry, async_add_entities):
 class Choice(Control, SelectEntity):
     def __init__(self, entry, key, name, icon, choices, group="controls"):
         super().__init__(entry, key, name, icon, group)
-        self._attr_options = choices
+        self._attr_options = choice_values(key, choices, self.localized)
         saved = entry.options.get(key)
-        self._attr_current_option = saved if saved in choices else choices[0]
+        self._attr_current_option = self._attr_options[choices.index(saved) if saved in choices else 0]
 
     async def async_select_option(self, option):
+        saved = saved_choice(self.key, option, self.localized)
+        if saved is None:
+            raise ValueError("Unknown Bedroom Heat option")
         self._attr_current_option = option
-        self.persist(option)
+        self.persist(saved)
