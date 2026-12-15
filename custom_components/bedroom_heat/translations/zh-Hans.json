@@ -274,6 +274,12 @@
           "cold_recovered": "低温加热结束 · 已回温",
           "cold_sensor_lost": "卧室读数中断 · 结束临时加热",
           "cold_heating": "低温临时加热中",
+          "cold_raise_pending": "低温升档 · 等待恒温器确认",
+          "cold_raise_stopped": "低温升档未获确认 · 本次停止",
+          "cold_raise_waiting": "低温升档 · 等待新的恒温器回读",
+          "cold_raise_cancelled": "低温升档取消 · 保留已确认设定",
+          "cold_to_night": "低温加热转交夜间调控",
+          "home_to_night": "实际到家 · 夜间调控接手",
           "cold_no_longer_needed": "低温加热未获确认 · 条件已结束",
           "cold_pending": "低温加热 · 等待恒温器确认",
           "cold_restoring": "低温加热 · 等待确认恢复设定",
@@ -397,6 +403,9 @@
           "heat_target_c": {
             "name": "本次制热设定 (°C)"
           },
+          "cold_review_delta_c": {
+            "name": "最近半小时复评温升 (°C)"
+          },
           "elapsed_minutes": {
             "name": "已预热 (分钟)"
           },
@@ -481,6 +490,12 @@
               "cold_recovered": "低温加热结束 · 已回温",
               "cold_sensor_lost": "卧室读数中断 · 结束临时加热",
               "cold_heating": "低温临时加热中",
+              "cold_raise_pending": "低温升档 · 等待恒温器确认",
+              "cold_raise_stopped": "低温升档未获确认 · 本次停止",
+              "cold_raise_waiting": "低温升档 · 等待新的恒温器回读",
+              "cold_raise_cancelled": "低温升档取消 · 保留已确认设定",
+              "cold_to_night": "低温加热转交夜间调控",
+              "home_to_night": "实际到家 · 夜间调控接手",
               "cold_no_longer_needed": "低温加热未获确认 · 条件已结束",
               "cold_pending": "低温加热 · 等待恒温器确认",
               "cold_restoring": "低温加热 · 等待确认恢复设定",

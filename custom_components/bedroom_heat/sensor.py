@@ -1610,6 +1610,57 @@ class HeatingStatus(SensorEntity):
                 and night.window_start(started, self._prefs).timestamp() == night.window_start(current, self._prefs).timestamp()
                 and night.living_first(started, self._prefs) == night.living_first(current, self._prefs))
 
+    async def _take_over_boost(self, now, local, unit, inputs, grid):
+        """Transfer a confirmed setpoint, without sending a second command during the handoff."""
+        b, session = self._cold.run, self._night_session
+        if (b.phase != "active" or self._presence.state != "home"
+                or not night.ACTUATE or self._night_stopped(local)
+                or self._setback or self._deferred_departure or self._control_events
+                or (self._trip and self._presence.arrival_since(self._trip.left) is None)
+                or (self._away_hold and not self._trip)
+                or not unit or not climate.same_report(self._automatic_heat(), unit) or unit.context.user_id
+                or not b.complete(unit) or b.conflicts(unit)
+                or grid != climate.Grid.from_attrs(unit.attributes)
+                or not climate.command(unit, self._thermostat_type, b.target, b.high)
+                or not 0 <= now - unit.last_reported.timestamp() <= 2 * 3600
+                or (inputs["heat_setpoint_c"], inputs["upper_bound_c"], inputs["fan"]) != (b.target, b.high, b.fan)):
+            return
+        arrived = self._presence.arrival_since(b.started) is not None
+        obs = self._records.active.get("low_temp")
+        confirmed = (obs and obs.readback_at) or b.started
+        if not arrived and now - confirmed < night.INTERVAL:
+            return
+        room, stamp = self._room_report()
+        if (room is None or not 0 <= now - stamp <= night.FRESH
+                or self.hass.states.get(self._bedroom_sensor).attributes.get("restored")):
+            return
+        key = night.window_start(local, self._prefs).timestamp()
+        if session:
+            if (session["key"] != key or session["ending"] or session["writes"]
+                    or session["high"] != b.high or session["now"]["fan"] != b.fan):
+                return
+            base = session["low"]
+        else:
+            # An arrival can follow ETA with no trip left. Never restore the setback
+            # or a reserved preheat that was not the owner's original setpoint.
+            base = self._prefs.home if arrived or self._raised(b.restore_to, now) else b.restore_to
+        if (not night.writable("low", base, high=b.high, floor=base, restore=True, grid=grid)
+                or not climate.command(unit, self._thermostat_type, base, b.high)):
+            return
+        if not session:
+            session = self._night_session = {
+                "key": key, "low": base, "high": b.high, "fan": b.fan,
+                "now": {"fan": b.fan}, "writes": {}, "ending": None}
+        session["now"]["low"] = b.target
+        session["took_boost"] = True
+        if self._trip:
+            self._mark_mixed()
+            self._records.finish("scheduled", now, "实际到家 · 夜间调控接手", eta=self._trip.due or None)
+            self._trip = self._away_hold = None
+        self._preheat_raised = None
+        # Save trip closure, the release and the session together, without claiming recovery.
+        await self._cold.finish(self, now, "低温加热转交夜间调控", interrupted=False)
+
     async def _night_apply(self, local, inputs, proposal, fans, grid, *, balance=False):
         """Write a proposal under the control lock. Returns (final proposal, applied, why not)."""
         async with self._lock:
@@ -1620,6 +1671,14 @@ class HeatingStatus(SensorEntity):
             unit = self._unit()
             if not self._same_phase(local):
                 return proposal, False, "夜间时段或优先房间已变化"
+            if self._cold.run:
+                await self._take_over_boost(now, local, unit, inputs, grid)
+                now, fresh = self._now(), self._unit()
+                if not climate.same_report(unit, fresh):
+                    return proposal, False, "恒温器设定已变化"
+                if not self._same_phase(local):
+                    return proposal, False, "夜间时段或优先房间已变化"
+                unit = fresh
             why = self._night_gate(now, local, unit)
             if why:
                 return proposal, False, why
@@ -1822,6 +1881,15 @@ class HeatingStatus(SensorEntity):
                 living = self._fresh_living(latest)
                 veto_raise = (session["now"]["low"] > current["low"] and living is not None
                               and living >= night.living_limit(night.living_first(clock, self._prefs), self._prefs))
+                if session.get("took_boost") and session["now"]["low"] > current["low"]:
+                    room, stamp = self._room_report()
+                    wall = setpoint(fresh.attributes.get("current_temperature"))
+                    if (room is None or not 0 <= latest - stamp <= night.FRESH or room >= self._prefs.sleep_high
+                            or self.hass.states.get(self._bedroom_sensor).attributes.get("restored")
+                            or wall is None or not 5 <= wall <= night.WALL_LIMIT
+                            or (self._living and (living is None
+                                or self.hass.states.get(self._living).attributes.get("restored")))):
+                        veto_raise = True
                 veto_stop = ("balance_since" in write and (
                     write["balance_since"] != self._living_heat.since
                     or self._balance_target(fresh, latest, clock, retry=True) != session["now"]["low"]))
@@ -2017,9 +2085,13 @@ class HeatingStatus(SensorEntity):
         if unit and unit.state == "heat" and not unit.attributes.get("restored"):
             # A boost that started between a night write and its read-back would take the echo
             # for an owner change. It waits the few minutes until that write is settled.
-            night_write = self._night_session and self._night_session["writes"] and not self._cold.run
-            if not night_write and await self._cold.step(self, now, unit, room, stamp, trend,
-                                                         actual_arrival=actual is not None):
+            night_owns = (self._night_session and not self._cold.run
+                          and (self._night_session["writes"] or self._night_session.get("took_boost")))
+            # Do not re-arm during an occupied manual hold. A new departure has its own cold profile.
+            manual_hold = (not self._cold.run and self._presence.state == "home"
+                           and self._night_stop and self._night_stop["owner"] and self._night_stopped())
+            if not night_owns and not manual_hold and await self._cold.step(
+                    self, now, unit, room, stamp, trend, actual_arrival=actual is not None):
                 return
         elif self._cold.run:
             if not unit or unit.state in ("unknown", "unavailable") or unit.attributes.get("restored"):

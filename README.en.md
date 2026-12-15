@@ -4,7 +4,7 @@
 
 Bedroom Heat is a community integration for Home Assistant. It uses a separate bedroom sensor to control one heating thermostat when the bedroom and the main floor warm at different rates. A living room sensor, weather, ventilation, humidity control and AI advice are optional.
 
-**Install [1.15.0b2, the published prerelease](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.15.0b2).** The source on `main` is the unpublished `1.16.0b4` candidate. The links below point to the published build. Custom schedules, translated entity states and the extra configuration fields described below are candidate features.
+**Install [1.15.0b2, the published prerelease](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.15.0b2).** The source on `main` is the unpublished `1.16.0b5` candidate. The links below point to the published build. Custom schedules, translated entity states and the extra configuration fields described below are candidate features.
 
 ## Before you install
 
@@ -55,7 +55,9 @@ Wait for trips and pending recovery to finish, choose **Paused** and **Local onl
 
 Cold protection still requires 15 minutes of cold readings and 10 minutes of recovery. The cold and recovery thresholds are 20.5/21.5 °C when home, 19.5/20.5 °C when away and 20/21 °C when occupancy is unknown. Do not rely on this integration as the only means of protecting your home from cold.
 
-## Learning your heating rate in candidate 1.16.0b4
+In **1.16.0b5**, cold protection checks progress every 30 minutes after the thermostat confirms the temporary setting. If the bedroom warms by less than 0.2 °C and remains at or below the cold threshold, the controller may raise the setting within the device limits. A higher scheduled return target can take effect sooner. Once someone is home, night control can take over a confirmed setting. Manual adjustments, stale readings and a hot living room can block an increase.
+
+## Learning your heating rate in candidate 1.16.0b5
 
 Under **Configure**, use the last page to choose **Return heating model**. **Standard** is the default for new and existing homes. It keeps the existing temperature bands and adjustments. **Observe only** compares local predictions with later measurements while using standard timing. **Adaptive** can change a scheduled start by up to 10 minutes either way, within a total lead of 15–90 minutes. The target, manual override, night controls and cold protection keep their own rules.
 
@@ -73,7 +75,7 @@ For YAML use `learning_mode: observe` or `learning_mode: adaptive` at the sensor
 
 Back up the whole instance and choose an idle period. Pausing may start a restore, so check the equipment and wait for outstanding operations. Update using the original installation method. Replace the complete component directory for manual updates. Keep existing device mappings and check restored control modes after a restart.
 
-- **Existing UI installation** — Updating to `1.16.0b4` keeps legacy values by default. New UI installations enable **Translate entity states**. Review triggers, templates and select actions before changing this option. See the [migration checklist and examples](docs/automation.md).
+- **Existing UI installation** — Updating to `1.16.0b5` keeps legacy values by default. New UI installations enable **Translate entity states**. Review triggers, templates and select actions before changing this option. See the [migration checklist and examples](docs/automation.md).
 - **Existing YAML installation** — Keep the five helpers and one sensor platform. The [example package](bedroom_heat.example.yaml) shows the required IDs. Replace the example devices, remove unused optional fields and load the package once. Pure YAML has no humidity control. A supplied `preferences.returns` mapping replaces the entire week. Omit unsupported fields on earlier versions.
 - **Keep existing Apple Home buttons** — When idle, paused and local only, remove just the `platform: bedroom_heat` sensor entry. Keep the package, both buttons, both selectors and the date/time helper. Check the configuration and restart. Add the integration with the original devices and choose **Keep the five legacy YAML helpers**. Leave translated states off to preserve existing sensor templates. Keep using `input_button.press` for these buttons. Re-enter any YAML preferences under **Configure**.
 - **Recovery** — For a mapping conflict, restore the original devices and complete pending work. Avoid editing or clearing `.storage`. If a command is unconfirmed, check the actual thermostat, fan or ventilation switch and the original settings shown on **Heating status**. Before downgrading, wait for recovery, pause, select local only and remove fields unsupported by the older version. Restore the matching full backup if in doubt.

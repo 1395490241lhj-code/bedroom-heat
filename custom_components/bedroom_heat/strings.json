@@ -274,6 +274,12 @@
           "cold_recovered": "Bedroom recovered, cold protection finished",
           "cold_sensor_lost": "Bedroom readings lost, temporary heating stopped",
           "cold_heating": "Temporary cold protection active",
+          "cold_raise_pending": "Waiting for the thermostat to confirm a higher setpoint",
+          "cold_raise_stopped": "Higher setpoint unconfirmed, retries stopped",
+          "cold_raise_waiting": "Waiting for a fresh thermostat reading to verify the increase",
+          "cold_raise_cancelled": "Increase cancelled, keeping the last confirmed setpoint",
+          "cold_to_night": "Night control took over from cold protection",
+          "home_to_night": "Arrival detected, night control took over",
           "cold_no_longer_needed": "Cold protection no longer needed, heating was unconfirmed",
           "cold_pending": "Cold protection waiting for confirmation",
           "cold_restoring": "Waiting for cold protection recovery",
@@ -397,6 +403,9 @@
           "heat_target_c": {
             "name": "Heat setpoint (°C)"
           },
+          "cold_review_delta_c": {
+            "name": "Bedroom temperature change at the latest 30-minute review (°C)"
+          },
           "elapsed_minutes": {
             "name": "Elapsed preheat time (min)"
           },
@@ -481,6 +490,12 @@
               "cold_recovered": "Bedroom recovered, cold protection finished",
               "cold_sensor_lost": "Bedroom readings lost, temporary heating stopped",
               "cold_heating": "Temporary cold protection active",
+              "cold_raise_pending": "Waiting for the thermostat to confirm a higher setpoint",
+              "cold_raise_stopped": "Higher setpoint unconfirmed, retries stopped",
+              "cold_raise_waiting": "Waiting for a fresh thermostat reading to verify the increase",
+              "cold_raise_cancelled": "Increase cancelled, keeping the last confirmed setpoint",
+              "cold_to_night": "Night control took over from cold protection",
+              "home_to_night": "Arrival detected, night control took over",
               "cold_no_longer_needed": "Cold protection no longer needed, heating was unconfirmed",
               "cold_pending": "Cold protection waiting for confirmation",
               "cold_restoring": "Waiting for cold protection recovery",

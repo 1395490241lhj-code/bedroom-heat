@@ -205,6 +205,10 @@ class HeatingObservation:
             return False
         if reported_at - self._last_evidence_at() > MAX_AGE:
             self.coverage_gap = True
+            if self.source == "low_temp":
+                # A reporting outage is not evidence of stalled heating.
+                self.conditions["review"] = [reported_at, room]
+                self.conditions.pop("review_delta", None)
         self.last_room, self.last_room_at = room, reported_at
         if (self.source == "low_temp" and not self.first_21_unknown
                 and self.first_21_at is None and room >= 21):

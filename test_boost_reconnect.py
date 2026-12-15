@@ -26,7 +26,7 @@ def controller(phase, **updates):
 
 class BoostReconnectTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.sensor = Mock(_trip=None, _save=AsyncMock(), _overlap_schedule=AsyncMock(),
+        self.sensor = Mock(_trip=None, _prefs=sensor.Preferences(), _save=AsyncMock(), _overlap_schedule=AsyncMock(),
                            _write_range=AsyncMock(), _end=AsyncMock())
         self.sensor._records.active = {"low_temp": SimpleNamespace(last_room_at=100)}
 

@@ -139,7 +139,9 @@ class RunRecords:
             cold = obs.source == "low_temp"
             goal = obs.room_goal_c
             attrs["本次卧室目标_°C"] = goal
-            attrs["本次制热设定_°C"] = obs.target
+            attrs["本次制热设定_°C"] = obs.conditions.get("confirmed_target", obs.target)
+            if cold and "review_delta" in obs.conditions:
+                attrs["最近半小时复评温升_°C"] = obs.conditions["review_delta"]
             if obs.readback_at is not None:
                 attrs["已预热_分钟"] = _minutes(max(0, now - obs.readback_at))
                 first = obs.first_21_at if cold else obs.first_23_5_at

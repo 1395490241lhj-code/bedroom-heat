@@ -95,6 +95,21 @@ class EntityStringsTests(unittest.TestCase):
             self.assertIn(code, texts["state"])
         self.assertEqual(ui.heating_state("custom text"), ("other", {"detail": "custom text"}))
 
+    def test_cold_review_and_handoffs_keep_distinct_states_and_temperature_changes(self):
+        from custom_components.bedroom_heat import presentation as ui
+
+        for message, code in (
+                ("低温升档 · 等待恒温器确认", "cold_raise_pending"),
+                ("低温升档未获确认 · 本次停止", "cold_raise_stopped"),
+                ("低温升档 · 等待新的恒温器回读", "cold_raise_waiting"),
+                ("低温升档取消 · 保留已确认设定", "cold_raise_cancelled"),
+                ("低温加热转交夜间调控", "cold_to_night"),
+                ("实际到家 · 夜间调控接手", "home_to_night")):
+            self.assertEqual(ui.heating_state(message), (code, {}))
+            self.assertEqual(ui.heating_attributes({"最近一次加热结果": {"结果": message}}), {"last_result": code})
+        self.assertEqual(ui.heating_attributes({"最近半小时复评温升_°C": -0.1, "卧室30分钟温升_°C": 0.3}),
+                         {"cold_review_delta_c": -0.1, "bedroom_delta_c": 0.3})
+
     def test_recent_results_and_night_decisions_are_localized_without_mutating_history(self):
         labels = bundle("en")["entity"]["sensor"]["heating_status"].get("state_attributes", {})
         self.assertIn("night_action", labels)

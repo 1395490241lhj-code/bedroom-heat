@@ -1,12 +1,14 @@
 """Ownership of a temporary lower-setpoint change, including device acknowledgement."""
 from dataclasses import asdict, dataclass
 
+from . import night, thermostat as climate
 from .cold_policy import THRESHOLDS, ColdEvidence, temporary_target
 from .policy import AWAY, complete_range, setpoint
-from .thermostat import Grid
 
 RETRY_SECONDS = 120
 ROOM_LOST = 45 * 60
+REVIEW_INTERVAL = 30 * 60
+MIN_PROGRESS = 0.2  # Celsius over one continuous observation window.
 # A block always ends on its own. An owner's change holds longer than a device fault.
 MANUAL_BLOCK_SECONDS = 6 * 3600
 FAULT_BLOCK_SECONDS = 30 * 60
@@ -58,7 +60,7 @@ class Boost:
         age = unit.last_updated.timestamp() - self.last_attempt
         return (unit.attributes["target_temp_low"] == destination
                 and unit.attributes["target_temp_high"] == self.high
-                and age >= 0 and (self.phase == "restoring" or age <= RETRY_SECONDS))
+                and age >= 0 and (self.phase in ("raising", "restoring") or age <= RETRY_SECONDS))
 
 
 class ColdControl:
@@ -97,7 +99,7 @@ class ColdControl:
         thresholds = THRESHOLDS[presence]
         if thresholds != self.thresholds:
             self.evidence = ColdEvidence.reset(now, thresholds)
-        if self.run and self.run.phase in ("starting", "active") and self._observation is not None:
+        if self.run and self.run.phase in ("starting", "raising", "active") and self._observation is not None:
             self._observation.conditions["room_goal_c"] = thresholds[1]
 
     def own_echo(self, before, after):
@@ -226,6 +228,13 @@ class ColdControl:
         self.settled_echo = (*b.command(), b.high, b.fan, b.last_attempt, unit.last_updated.timestamp())
         if b.phase == "starting":
             b.phase = "active"
+        elif b.phase == "raising":
+            # The previous target stays authoritative until a complete device echo.
+            b.target = b.sent_to
+            b.phase, b.restore_from, b.sent_to = "active", None, None
+            obs = sensor._records.active["low_temp"]
+            obs.conditions["confirmed_target"] = b.target
+            obs.conditions["review"] = [now, obs.last_room]
         elif b.sent_to == b.restore_to:
             lost = b.reason.startswith("卧室读数")
             await self.finish(sensor, now, b.reason, interrupted=lost, fault=lost)
@@ -234,6 +243,119 @@ class ColdControl:
             # Confirm the old restore before transferring to an updated return target.
             b.restore_from, b.sent_to, b.attempts, b.last_attempt = b.sent_to, None, 0, 0
         await sensor._save()
+
+    def _raise_target(self, sensor, unit, now, *, planned):
+        """Return a reachable, currently safe target. Re-evaluate after saving and before retries."""
+        b = self.run
+        current = b.restore_from if b.phase == "restoring" else b.target
+        room, stamp = sensor._room_report()
+        if (not self.evidence.matches(room, stamp, now) or room is None
+                or sensor._control_events or sensor._deferred_departure or sensor._setback
+                or not climate.same_report(sensor._automatic_heat(), unit) or unit.context.user_id
+                or not 0 <= now - unit.last_reported.timestamp() <= night.FRESH
+                or not b.complete(unit) or unit.attributes["target_temp_low"] != current
+                or sensor.hass.states.get(sensor._bedroom_sensor).attributes.get("restored")):
+            return None
+        trip = sensor._trip
+        if planned:
+            if not trip or not trip.requested or trip.target <= current:
+                return None
+        elif room > self.thresholds[0] or sensor._presence.state == "unknown":
+            return None
+        local, prefs = sensor._night_clock(), sensor._prefs
+        window = night.in_window(local, prefs)
+        if sensor._night_stopped(local) or (window and sensor._presence.state == "home"):
+            return None  # The ordinary occupied-night decision can take over instead.
+        wall = setpoint(unit.attributes.get("current_temperature"))
+        if wall is None or not 5 <= wall <= night.WALL_LIMIT:
+            return None
+        if sensor._living:
+            living = sensor._fresh_living(now)
+            evening = not window or night.living_first(local, prefs)
+            if (living is None or sensor.hass.states.get(sensor._living).attributes.get("restored")
+                    or living >= night.living_limit(evening, prefs)):
+                return None
+        grid = climate.Grid.from_attrs(unit.attributes)
+        if grid is None or not climate.command(unit, sensor._thermostat_type, b.restore_to, b.high):
+            return None
+        if planned:
+            # A new reading may veto the scheduled target, never change it.
+            limit = sensor._preheat_target(unit, room, stamp, now, b.high)
+            wanted = trip.target if limit is not None and trip.target <= limit else None
+        else:
+            wanted = temporary_target(b.target, wall, b.high, unit.attributes.get("max_temp"), grid=grid)
+        if wanted is not None and climate.command(unit, sensor._thermostat_type, wanted, b.high):
+            return wanted
+        return None
+
+    async def _review(self, sensor, now, unit, room, stamp, obs):
+        """A scheduled preheat need not wait for a full window of slow warming."""
+        b = self.run
+        if obs.readback_at is None:
+            return
+        planned = bool(sensor._trip and sensor._trip.requested and sensor._trip.target > b.target)
+        at, previous = obs.conditions.get("review", (obs.readback_at, obs.start_room))
+        due = stamp >= at + REVIEW_INTERVAL
+        if not planned and not due:
+            return
+        if due:
+            obs.conditions["review"] = [stamp, room]
+            change = None
+            if previous is not None and stamp - at <= REVIEW_INTERVAL + night.FRESH:
+                change = round(room - previous, 2)
+            obs.conditions["review_delta"] = change
+            if not planned and (change is None or change >= MIN_PROGRESS):
+                await sensor._save()
+                return
+        wanted = self._raise_target(sensor, unit, now, planned=planned)
+        if wanted is None or now < obs.conditions.get("retry_after", 0):
+            if due:
+                await sensor._save()
+            return
+        b.phase, b.restore_from, b.sent_to = "raising", b.target, wanted
+        b.attempts, b.last_attempt = 0, 0
+        obs.conditions["planned_raise"] = planned
+
+    async def _raise_step(self, sensor, now, unit):
+        """Keep at most one outstanding increase, preserving the original restore target."""
+        b = self.run
+        obs = sensor._records.active["low_temp"]
+        if b.attempts and now - b.last_attempt < RETRY_SECONDS:
+            sensor._show("低温升档 · 等待恒温器确认")
+            return
+        if b.attempts and now - b.last_attempt >= FAULT_BLOCK_SECONDS:
+            await self.finish(sensor, now, "低温升档未获确认 · 本次停止", interrupted=True, fault=True)
+            return
+
+        def allowed(current):
+            return self._raise_target(sensor, current, sensor._now(),
+                                      planned=obs.conditions["planned_raise"]) == b.sent_to
+
+        if b.attempts >= 2 or not allowed(unit):
+            if b.attempts and unit.last_reported.timestamp() < b.last_attempt + RETRY_SECONDS:
+                sensor._show("低温升档 · 等待新的恒温器回读")
+                return
+            if b.attempts:
+                obs.conditions["retry_after"] = now + REVIEW_INTERVAL
+            b.phase, b.restore_from, b.sent_to = "active", None, None
+            await sensor._save()
+            sensor._show("低温升档取消 · 保留已确认设定")
+            return
+        revision = sensor._setpoint_revision()
+        previous = b.attempts, b.last_attempt
+        b.attempts += 1
+        b.last_attempt = now
+        await sensor._save()
+        current = sensor._automatic_heat()
+        if (not current or revision is None or revision != sensor._setpoint_revision()
+                or not allowed(current)):
+            b.attempts, b.last_attempt = previous
+            if not b.attempts:
+                b.phase, b.restore_from, b.sent_to = "active", None, None
+            await sensor._save()
+            return
+        sensor._show("低温升档 · 等待恒温器确认")
+        await sensor._write_range(b.sent_to, b.high)
 
     async def step(self, sensor, now, unit, room, stamp, trend, *, actual_arrival=False):
         """Called under the shared controller lock, only in automatic heating mode."""
@@ -257,7 +379,7 @@ class ColdControl:
             if sensor._trip and sensor._trip.requested and not sensor._trip.acknowledged:
                 return False
             wall = unit.attributes.get("current_temperature")
-            grid = Grid.from_attrs(unit.attributes)
+            grid = climate.Grid.from_attrs(unit.attributes)
             if grid is None:
                 return False
             target = temporary_target(low, wall, high, unit.attributes.get("max_temp"), grid=grid)
@@ -299,6 +421,14 @@ class ColdControl:
         # Only an acknowledged boost can carry a return plan.
         if b.phase != "starting":
             await sensor._overlap_schedule(now, unit, room, stamp, trend, b)
+        if b.phase == "raising":
+            if low != b.sent_to:
+                await self._raise_step(sensor, now, unit)
+                return True
+            if not b.confirms_command(unit):
+                await self.yield_to_owner(sensor, now)
+                return False
+            await self.confirm(sensor, now, unit)
         if b.phase == "restoring" and b.sent_to is not None:
             if low == b.sent_to:
                 if not b.confirms_command(unit):
@@ -316,6 +446,12 @@ class ColdControl:
             new_fixed_hold = observed and self.evidence.rearmed and "recovered_21_at" not in obs.conditions
             if new_fixed_hold:
                 obs.conditions["recovered_21_at"] = stamp
+            if observed:
+                # The return plan may become due on the very same report as recovery.
+                await self._review(sensor, now, unit, room, stamp, obs)
+                if b.phase == "raising":
+                    await self._raise_step(sensor, now, unit)
+                    return True
             if observed and self.evidence.recovered:
                 obs.conditions["room_goal_c"] = self.thresholds[1]
                 obs.conditions["recovered_goal_at"] = stamp
@@ -327,6 +463,10 @@ class ColdControl:
                     await sensor._save()
                 sensor._show("低温临时加热中", sensor._trip.due if sensor._trip else None)
                 return True
+            # A reserved, higher preheat must not bypass the raise guards as a restoration.
+            if b.restore_to > b.target and b.restore_to > sensor._prefs.home:
+                b.restore_to = max(b.target, sensor._prefs.home)
+                sensor._preheat_raised = None
             if b.restore_to == b.target:
                 lost = b.reason.startswith("卧室读数")
                 await self.finish(sensor, now, b.reason, interrupted=lost, fault=lost)
@@ -335,6 +475,14 @@ class ColdControl:
         elif b.phase == "starting" and ((observed and self.evidence.recovered) or now - (stamp or b.started) >= ROOM_LOST):
             await self.finish(sensor, now, "低温加热未获确认 · 条件已结束", interrupted=True, fault=True)
             return False
+        # A setback already sent before preheat became due may have just landed.
+        # A subsequent increase above the normal home setting is still preheating.
+        extra = (b.phase == "restoring" and b.restore_to > b.restore_from
+                 and b.restore_to > sensor._prefs.home)
+        if extra and not b.attempts and (not sensor._trip or actual_arrival):
+            b.restore_to = sensor._prefs.home
+            sensor._preheat_raised = None
+            extra = False
         if b.phase == "starting":
             old, wanted = b.original, b.target
             message = "低温加热 · 等待恒温器确认"
@@ -342,7 +490,10 @@ class ColdControl:
         else:
             old, wanted = b.restore_from, b.restore_to
             message = "低温加热 · 等待确认恢复设定"
-            eligible = True
+            eligible = not extra or self._raise_target(sensor, unit, now, planned=True) == wanted
+            if extra and not eligible and b.attempts and now - b.last_attempt >= FAULT_BLOCK_SECONDS:
+                await self.finish(sensor, now, "临时设定恢复未获确认 · 本次停止", interrupted=True, fault=True)
+                return False
         if b.attempts >= 2 and now - b.last_attempt >= RETRY_SECONDS:
             if b.phase == "restoring" and now - b.last_attempt >= FAULT_BLOCK_SECONDS:
                 # Stop owning a setpoint the device never took back, and watch the room again.
@@ -363,7 +514,8 @@ class ColdControl:
         unit = sensor._automatic_heat()
         if (not unit or revision is None or sensor._setpoint_revision() != revision or not complete_range(unit.attributes)
                 or unit.attributes.get("target_temp_low") != old or
-                unit.attributes.get("target_temp_high") != high or unit.attributes.get("fan_mode") != fan):
+                unit.attributes.get("target_temp_high") != high or unit.attributes.get("fan_mode") != fan
+                or (extra and self._raise_target(sensor, unit, sensor._now(), planned=True) != wanted)):
             b.attempts, b.last_attempt, b.sent_to = previous_attempt
             await sensor._save()
             return True

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from test_boost_reconnect import BoostControllerFixture
-from test_record_paths import ScheduledTrip, sensor
+from test_record_paths import REAL_PREHEAT_TARGET, ScheduledTrip, sensor
 
 ENTITY = "ai_task.fixture"
 ARRIVAL = "input_button.bedroom_heat_arrival"
@@ -415,6 +415,162 @@ class NightControlTests(BoostControllerFixture):
         await self.c._night_cycle(self.f.now + 1800, self.c._night_clock())
         self.assertEqual(len(self.c._night.decisions), 1)
         self.assertEqual(self.commands(), [])
+
+    async def test_cold_departure_through_preheat_eta_and_late_arrival(self):
+        """Use the actual schedule and fresh reports through both handoffs."""
+        self.enterContext(patch.object(sensor, "preheat_target", REAL_PREHEAT_TARGET))
+        f, c = self.f, self.c
+        f.now = start = at(15, 45, day=3)
+        f.eta = at(17, 30, day=3)
+        c._presence.record("away", start, None, None, None)
+        c._cold.set_presence("away", start)
+        c._trip = sensor.Trip(left=start)
+        self.unit(21.5, wall=23)
+        self.living(23.8)
+        for minute in (1, 6, 11, 16):
+            await self.report_room(start + minute * 60, 19.4)
+        first = ("set_temperature", 24.0, 30)
+        self.assertEqual(self.commands(), [first])
+        await self.report(target_temp_low=24, current_temperature=23.5)
+        for minute in range(20, 106, 5):
+            f.now = start + minute * 60
+            self.unit(24 if minute <= 30 else 24.5, wall=23.5)
+            self.living(23.8)
+            await self.report_room(f.now, 19.4)
+            if minute == 30:
+                self.assertEqual(self.commands(), [first, RESTORE])
+                await self.report(target_temp_low=24.5)
+                self.assertTrue(c._trip.acknowledged)
+                self.assertTrue(c._trip.mixed)
+        self.assertIsNone(c._trip)
+        self.assertEqual(c._cold.run.target, 24.5)
+        f.now = at(17, 33, day=3)
+        self.unit(24.5, wall=24)
+        self.living(23.8)
+        self.publish(ARRIVAL, datetime.fromtimestamp(f.now + 1, timezone.utc).isoformat())
+        await self.drain()
+        await self.report_room(f.now + 1, 19.5)
+        self.answer = {"setpoint": 25, "fan": "auto", "reason": "卧室偏冷"}
+        self.assertTrue((await self.decide())["applied"])
+        self.assertEqual(self.commands(), [first, RESTORE, RAISE])
+        self.assertEqual(c._night_session["low"], 24)
+        self.assertIsNone(c._cold.run)
+
+    async def late_arrival_boost(self, *, living=23.7, pending=False):
+        """A legacy boost still owns 24 after the scheduled trip ended at its ETA."""
+        self.f.now = at(16, 40, day=3)
+        self.c._presence.record("away", self.f.now, None, None, None)
+        self.c._cold.set_presence("away", self.f.now)
+        self.unit(21.5, wall=23)
+        for minute in (41, 49, 56):
+            await self.report_room(at(16, minute, day=3), 19.4)
+        self.assertEqual(self.commands(), [("set_temperature", 24.0, 30)])
+        await self.report(target_temp_low=24.0)
+        # Model an old installation's reserved, but not yet applied, preheat.
+        self.c._cold.run.restore_to = 24.5
+        self.c._preheat_raised = {"low": 24.5, "at": self.f.now}
+        self.f.eta = at(17, 30, day=3)
+        self.answer = {"setpoint": 25, "fan": "auto", "reason": "卧室过冷"}
+        if pending:
+            # Load a restore already dispatched by the previous version. Do not send it
+            # again or let a night decision overtake the pending readback.
+            self.f.now = at(17, 32, day=3)
+            b = self.c._cold.run
+            b.phase, b.restore_from, b.sent_to = "restoring", 24.0, 24.5
+            b.last_attempt, b.attempts = self.f.now, 1
+            await self.c._save()
+        self.f.now = at(17, 33, day=3)
+        self.unit(24.0, wall=24)
+        self.living(living)
+        self.f.state(sensor.ROOM, "19.5", unit_of_measurement="°C")
+        self.publish(ARRIVAL, datetime.fromtimestamp(self.f.now + 1, timezone.utc).isoformat())
+        await self.drain()
+        await self.report_room(self.f.now + 1, 19.5)
+
+    async def test_personal_21_5_is_not_an_away_setback_for_night_handoff(self):
+        self.c._presence.record("home", self.f.now, None, None, None)
+        self.c._cold.set_presence("home", self.f.now)
+        self.unit(21.5, wall=23)
+        for minute in (1, 9, 16):
+            await self.report_room(at(22, minute), 19.4)
+        await self.report(target_temp_low=24.0, current_temperature=24)
+        for minute in (23, 31, 39, 47):
+            await self.report_room(at(22, minute), 19.4)
+        await self.decide()
+        self.assertIsNotNone(self.c._cold.run)
+        self.assertEqual(self.c._cold.run.restore_to, 21.5)
+        for minute in (48, 53, 58):
+            await self.report_room(at(22, minute), 21.5)
+        self.assertEqual(self.commands()[-1], ("set_temperature", 21.5, 30))
+
+    async def test_manual_edit_after_night_handoff_cannot_rearm_a_boost_within_half_hour(self):
+        await self.late_arrival_boost()
+        await self.decide()
+        await self.report(target_temp_low=25)
+        await self.report(target_temp_low=23)
+        for minute in (34, 41, 49):
+            await self.report_room(at(17, minute, day=3), 19.4)
+        self.assertEqual(self.commands(), [("set_temperature", 24.0, 30), RAISE])
+        self.assertIsNone(self.c._cold.run)
+
+    async def test_late_arrival_raise_rechecks_room_and_wall_after_advice(self):
+        for change in ("warm", "restored", "wall"):
+            with self.subTest(change=change):
+                self.setUp()
+                await self.late_arrival_boost()
+                def changed(domain, *args, **kwargs):
+                    if domain == "ai_task":
+                        if change == "wall":
+                            self.unit(24, wall=26.5)
+                        else:
+                            self.f.state(sensor.ROOM, "23.5" if change == "warm" else "19.5",
+                                         unit_of_measurement="°C", restored=change == "restored")
+                    return self.reply(domain, *args, **kwargs)
+                self.f.calls.side_effect = changed
+                await self.decide()
+                self.assertEqual(self.commands(), [("set_temperature", 24.0, 30)])
+
+    async def test_late_arrival_releases_stalled_boost_and_restores_home_setpoint_at_wake(self):
+        await self.late_arrival_boost()
+        row = await self.decide()
+        sent = [("set_temperature", 24.0, 30), RAISE]
+        self.assertEqual(self.commands(), sent)
+        self.assertTrue(row["applied"])
+        await self.report(target_temp_low=25)
+        for minute in (39, 46, 53, 59):
+            await self.report_room(at(17, minute, day=3), 19.6)
+        self.assertEqual(self.commands(), sent)
+        self.f.now = at(8, day=4)
+        await self.tick(room=22.2)
+        await self.report(target_temp_low=24)
+        await self.tick(180, room=22.2)
+        self.assertEqual(self.commands(), sent + [("set_temperature", 24.0, 30)])
+
+    async def test_late_arrival_respects_evening_living_limit_then_resumes_when_cool(self):
+        await self.late_arrival_boost(living=25)
+        self.assertFalse((await self.decide())["applied"])
+        self.assertEqual(self.commands(), [("set_temperature", 24.0, 30)])
+        self.f.now = at(18, 3, day=3)
+        self.living(23.8)
+        await self.report_room(self.f.now + 5, 19.6)
+        await self.decide()
+        self.assertEqual(self.commands(), [("set_temperature", 24.0, 30), RAISE])
+
+    async def test_late_arrival_does_not_compete_with_pending_restore(self):
+        await self.late_arrival_boost(pending=True)
+        self.assertFalse((await self.decide())["applied"])
+        self.assertEqual(self.commands(), [("set_temperature", 24.0, 30)])
+        self.assertEqual(self.c._cold.run.sent_to, 24.5)
+        await self.report(target_temp_low=24.5)
+        self.assertIsNone(self.c._cold.run)
+        self.assertFalse(self.c._cold.blocked)
+
+    async def test_late_arrival_owner_edit_still_wins_over_night_control(self):
+        await self.late_arrival_boost()
+        await self.report(target_temp_low=23.5)
+        await self.tick(300, room=19.6)
+        self.assertFalse((await self.decide())["applied"])
+        self.assertEqual(self.commands(), [("set_temperature", 24.0, 30)])
 
     async def test_cold_boost_runs_inside_a_session_and_returns_to_the_night_values(self):
         self.answer = {"setpoint": 24.5, "fan": "medium", "reason": "先加风"}

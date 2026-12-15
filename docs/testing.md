@@ -5,7 +5,7 @@
 从仓库根目录运行。该组测试使用 Python 自带的测试框架，替代 Home Assistant 的设备和服务接口。验证过的本地解释器是 Python 3.15。
 
 ```sh
-python3 -B -m unittest test_learning test_thermostat test_preferences test_night test_night_control test_living_balance test_replay_balance test_entity_config test_config_entry test_preheat_target test_humidity_policy test_humidifier_core test_release
+python3 -B -m unittest test_boost_review test_boost_thermostat test_learning test_thermostat test_preferences test_night test_night_control test_living_balance test_replay_balance test_entity_config test_config_entry test_preheat_target test_humidity_policy test_humidifier_core test_release
 ```
 
 这一步检查温度边界、持续偏热的证据、重新上报与过期、设备映射、手动接管、异步执行后的复核和回放。单独运行它无法确认 Home Assistant 是否能加载平台。
@@ -17,8 +17,8 @@ python3 -B -m unittest test_learning test_thermostat test_preferences test_night
 ```sh
 mkdir -p dist
 git archive --format=zip --prefix=bedroom-heat/ -o dist/source.zip HEAD
-python3 -B build_release.py --version 1.16.0b4 --source-archive dist/source.zip
-(cd dist/1.16.0b4 && shasum -a 256 -c SHA256SUMS)
+python3 -B build_release.py --version 1.16.0b5 --source-archive dist/source.zip
+(cd dist/1.16.0b5 && shasum -a 256 -c SHA256SUMS)
 ```
 
 同一目录只允许重复生成完全相同的 ZIP 和校验值。构建已提交版本时传入 Git 源码归档，脚本会核对集成目录的全部文件，防止商店多装或少装。开发期间可省略源码归档并通过 `--output` 指定单独的目录。
@@ -30,7 +30,7 @@ python3 -B build_release.py --version 1.16.0b4 --source-archive dist/source.zip
 先在本机准备好与目标系统对应的 Home Assistant Docker 镜像。从 `docker image ls` 中选取本地名称、标签或镜像 ID。以下命令使用 shell 变量 `HA_IMAGE` 指定该镜像。
 
 ```sh
-python3 -B verify_ha.py --image "${HA_IMAGE}" --package dist/1.16.0b4/bedroom_heat.zip --source-archive dist/source.zip
+python3 -B verify_ha.py --image "${HA_IMAGE}" --package dist/1.16.0b5/bedroom_heat.zip --source-archive dist/source.zip
 python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 ```
 
@@ -53,6 +53,8 @@ python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 历史基线 1.14.0b1 在 Home Assistant `2027.1.0.dev202612010222` 上的完整检查覆盖 332 项单元测试、启动与重启、20 个到家与均衡场景及 21 个低温场景。其他版本请用目标镜像复测。离线运行时，Analytics 或 Marketplace 可能报告联网初始化失败。请逐项检查组结果、退出码和异常来源。平台加载异常、断言失败、超时和未完成的场景都需要排查。
 
 ## 翻译与升级回归
+
+`test_boost_review`、`test_boost_thermostat` 和 `test_night_control` 覆盖临时加热的半小时复评、回读与重试、单设定和上下限设备、到家交接与次日恢复。隔离 HA 的 `arrival` 组包括两个交接场景。`boost_preheat_raise` 检查预热上调后的延迟回读，`legacy_boost_night_takeover` 检查旧版留下的临时设定能否交给本地夜间控制。
 
 运行 `python3 -B -m unittest test_localization test_release` 检查两种语言的状态码、属性、选择器、设备恢复信息和表单占位符。修改温控或加湿器状态时，同步检查 [中英文取值](automation.md)、[状态转换](../custom_components/bedroom_heat/presentation.py) 和两份语言文件。英文文件必须与 `strings.json` 逐字节相同。
 

@@ -253,6 +253,110 @@ async def boost_handoff(f):
     f.check_command(2, 24)
 
 
+async def boost_preheat_raise(f):
+    """A warmer wall needs a higher preheat now, before the bedroom recovers."""
+    from custom_components.bedroom_heat import policy
+    from test_cold_ha import CLIMATE, controller
+
+    # Other HA fixtures pin preheating at 24. Exercise the real policy here.
+    with patch.object(controller, "preheat_target", policy.preheat_target):
+        await begin_trip(f, eta=95)
+        before = learning(f)
+        f.at(2)
+        f.climate(21.5, wall=23)
+        for minute in (2, 7, 12, 17):
+            await f.room(minute, 19.5)
+        f.check_command(1, 24)
+        assert f.controller._cold.run.phase == "active"
+
+        f.at(18)
+        f.climate(24, wall=23.5)
+        f.set_state(f.controller._living, 23.8, {"unit_of_measurement": "°C"})
+        await f.hass.async_block_till_done()
+        await f.room(19.99, 19.5)
+        f.check_command(1, 24)
+
+        # ETA minus 75 minutes. Delay the hardware echo to distinguish a
+        # service call from either a reservation or a confirmed setpoint.
+        f.acknowledge = False
+        await f.room(20, 19.5)
+        f.check_command(2, 24.5)
+        assert f.hass.states.get(CLIMATE).attributes["target_temp_low"] == 24
+        assert not f.controller._trip.acknowledged
+        await f.tick(20.5)
+        f.check_command(2, 24.5)
+        f.at(21)
+        f.acknowledge = True
+        f.climate(24.5, wall=23.5)
+        await f.hass.async_block_till_done()
+        await f.room(23, 19.5)  # Beyond the retry deadline.
+        f.check_command(2, 24.5)
+
+        # Warm recovery must not overwrite the raised target with 21.5 or 24.
+        for minute in range(25, 96, 5):
+            await f.room(minute, 22.3)
+            f.check_command(2, 24.5)
+            if minute == 40:
+                trip = f.controller._trip
+                assert trip and trip.acknowledged and trip.target == 24.5
+                assert trip.mixed and not trip.learn
+        assert f.controller._trip is None
+        assert learning(f) == before, "Mixed boost and preheat entered normal learning"
+
+
+async def legacy_boost_night_takeover(f):
+    """Night control takes over a boost with an unexecuted preheat from an earlier version."""
+    from test_cold_ha import CLIMATE, HIGH, controller
+
+    c = f.controller
+    origin = f.start.replace(hour=20, minute=25, second=0)
+    c._night_clock = lambda: origin + (f.now - f.start)
+    assert f.hass.states.is_state(controller.AI, "仅本地")
+    await f.room(1, 19.5)
+    await press(f, 2, ARRIVAL)
+    presence(f, HOME)
+
+    # Seed only the prior episode after startup. The arrival helper, current
+    # device reports, scheduled local decision and ACKs all go through HA.
+    now = f.now.timestamp()
+    started = now - 8 * 3600
+    c._records.start("low_temp", started, 24, 19.4, started, {"room_goal_c": 21.5})
+    obs = c._records.active["low_temp"]
+    assert obs.readback(24, started, now=started, room=19.4, room_at=started)
+    saved = {"boost": {"original": 21.5, "target": 24, "high": HIGH, "fan": "auto",
+                       "started": started, "restore_to": 24.5, "phase": "active",
+                       "attempts": 1, "last_attempt": started}}
+    c._cold = controller.ColdControl(saved, now, records=c._records, away=c._prefs.away)
+    c._cold.set_presence(c._presence.state, now)
+    c._preheat_raised = {"low": 24.5, "at": now - 4 * 3600}
+
+    unit = dict(f.hass.states.get(CLIMATE).attributes, current_temperature=24,
+                fan_modes=["auto", "low", "medium", "high"])
+    f.at(3)
+    f.set_state(CLIMATE, "heat", unit)
+    f.set_state(c._living, 23.7, {"unit_of_measurement": "°C"})
+    await f.room(4, 19.6)
+    assert c._trip is None and c._cold.run.phase == "active" and not f.calls
+
+    # Keep both writes pending until the thermostat reports their actual values.
+    f.acknowledge = False
+    c._night_tick(None)
+    await f.hass.async_block_till_done()
+    expected = [("set_temperature", {"entity_id": CLIMATE, "target_temp_low": 25,
+                                     "target_temp_high": HIGH}),
+                ("set_fan_mode", {"entity_id": CLIMATE, "fan_mode": "medium"})]
+    assert f.calls == expected, (f.calls, c._night.decisions[-1])
+    row = c._night.decisions[-1]
+    assert row["source"] == "local" and row["applied"] and c._cold.run is None
+    assert set(c._night_session["writes"]) == {"low", "fan"}
+    f.at(5)
+    f.set_state(CLIMATE, "heat", dict(unit, target_temp_low=25, fan_mode="medium"))
+    await f.hass.async_block_till_done()
+    await f.room(8, 19.6)
+    assert f.calls == expected and not c._night_session["writes"]
+    assert c._night_session["low"] == 24  # Never restore the setback or unused 24.5.
+
+
 async def cancelled(f, cause):
     from test_cold_ha import CLIMATE, MODE
 
@@ -395,6 +499,8 @@ CASES = {
     "away_holds": (hold, {"occupancy": AWAY, "cold": 19.5, "warm": 20.5}),
     "unknown_holds": (hold, {"occupancy": UNKNOWN, "cold": 20, "warm": 21}),
     "boost_handoff": (boost_handoff, {}),
+    "boost_preheat_raise": (boost_preheat_raise, {}),
+    "legacy_boost_night_takeover": (legacy_boost_night_takeover, {}),
     "manual_block": (manual_block, {}),
     "missing_departure": (missing_departure, {}),
     **{cause: (cancelled, {"cause": cause}) for cause in ("paused", "off", "manual")},
@@ -413,6 +519,8 @@ async def run_child(case, directory):
         RuntimeConfig(config_dir=str(directory), skip_pip=True, verbose=False, safe_mode=False))
     assert hass is not None, "Fixture HA config did not load"
     f = Fixture(hass, datetime.now(timezone.utc).replace(microsecond=0))
+    if case == "legacy_boost_night_takeover":
+        f.fan = "auto"
     for name in ("set_temperature", "set_hvac_mode", "set_fan_mode", "turn_on", "turn_off"):
         hass.services.async_register("climate", name, f.service)
     with patch.object(dt_util, "utcnow", side_effect=lambda: f.now):
