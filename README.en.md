@@ -4,26 +4,28 @@
 
 Bedroom Heat is a community integration for Home Assistant. It uses a separate bedroom sensor to control one heating thermostat when the bedroom and the main floor warm at different rates. A living room sensor, weather, ventilation, humidity control and AI advice are optional.
 
-**Install [1.15.0b2, the published prerelease](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.15.0b2).** The source on `main` is the unpublished `1.16.0b5` candidate. The links below point to the published build. Custom schedules, translated entity states and the extra configuration fields described below are candidate features.
+**[1.16.0b5](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.16.0b5) is the current prerelease.** It fixes a problem where cold protection could hold the thermostat at its initial setting and block return preheating and night control.
 
 ## Before you install
 
-- Use Celsius in Home Assistant and for all temperature readings. The thermostat must support `heat` and report `current_temperature`. The published `1.15.0b2` also requires `target_temp_low` and `target_temp_high` and writes both bounds together.
-- **From candidate 1.16.0b3**, a thermostat with a single `temperature` setpoint also works. The setup flow detects the type. A missing upper bound on a range thermostat will pause writes. A fan is optional. If the device requires whole degrees, review the suggested values during setup, for example 22 °C away and 24 °C on return. For YAML, add `thermostat_type: single` for a single setpoint. The default remains `range`.
-- **From candidate 1.16.0b4**, setup checks the precision of native climate entities. For example, if the thermostat accepts 0.25 °C steps from 7 °C and Home Assistant reports tenths, use 21.5 °C or 22 °C. A setting of 21.25 °C would appear as 21.2 °C and could be mistaken for a manual change.
+- Use Celsius in Home Assistant and for all temperature readings. The thermostat must support `heat` and report `current_temperature`. It can use a single `temperature` setpoint or a range with both `target_temp_low` and `target_temp_high`.
+- The setup flow detects the thermostat type. Range thermostats must report both bounds before the controller can write them together. A fan is optional. If the device requires whole degrees, review the suggested values during setup, for example 22 °C away and 24 °C on return. For YAML, add `thermostat_type: single` for a single setpoint. The default remains `range`.
+- Setup checks the precision of native climate entities. For example, if the thermostat accepts 0.25 °C steps from 7 °C and Home Assistant reports tenths, use 21.5 °C or 22 °C. A setting of 21.25 °C would appear as 21.2 °C and could be mistaken for a manual change.
 - Use a bedroom sensor that reports in °C at least every ten minutes. A separate living room sensor lets the controller block further increases when that room is already warm. It cannot check this limit without a valid living room reading.
 - Back up Home Assistant, including the integration and its stored state. Use one controller per installation. Check for other automations that write to the same equipment.
 
 ## Installation
 
 1. On Home Assistant 2026.11 or newer, [open Bedroom Heat in Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration). On 2026.10.4 with HACS, [open the HACS repository](https://my.home-assistant.io/redirect/hacs_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration). If the redirect fails, add `https://github.com/1395490241lhj-code/bedroom-heat` as a custom integration repository.
-2. Enable prereleases if needed and select `1.15.0b2`. For a manual install, download the [ZIP](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.15.0b2/bedroom_heat.zip) and [SHA256SUMS](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.15.0b2/SHA256SUMS). Verify the file with `shasum -a 256 -c SHA256SUMS` from the download directory. Unpack the ZIP into `/config/custom_components/bedroom_heat/` so that `manifest.json` is directly inside that directory.
+2. Enable prereleases if needed and select `1.16.0b5`. For a manual install, download the [ZIP](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b5/bedroom_heat.zip) and [SHA256SUMS](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b5/SHA256SUMS). Verify the file with `shasum -a 256 -c SHA256SUMS` from the download directory. Unpack the ZIP into `/config/custom_components/bedroom_heat/` so that `manifest.json` is directly inside that directory.
 3. Restart Home Assistant when prompted, at a suitable maintenance time, and refresh the page. [Add the integration](https://my.home-assistant.io/redirect/config_flow_start/?domain=bedroom_heat) or go to **Settings → Devices & services → Add integration → Bedroom Heat**.
 4. Select the thermostat and bedroom sensor. Add the optional devices you use. A humidifier requires a weather entity. The return preheat ceiling can be set from 24 to 25.5 °C in 0.5 °C steps. Leave the legacy YAML option off on a new installation.
 
 ## First use
 
-New native controls start **Paused** (`暂停`) and **Local only** (`仅本地`). On the device page, check the version, sensor readings, thermostat range, time zone and current settings. **Automatic** (`自动`) can send commands to real equipment. The published build uses the original Chinese control values. See the [bilingual automation reference](docs/automation.md) for the exact values in each mode.
+New installations start **Paused** and **Local only**. On the device page, check the version, sensor readings, thermostat range, time zone and current settings. **Automatic** can send commands to real equipment.
+
+New UI installations enable translated entity states by default. For example, when the interface displays “暂停”, automations read `paused`. Upgrades preserve existing values. See the [bilingual automation reference](docs/automation.md) for the exact values in each mode.
 
 Connect your existing presence detection to the two buttons using the `button.press` action. Send **Last person left** once when the home becomes empty and **First person arrived** once when the first person returns. Each press changes the recorded occupancy. Test with simulated devices in a separate instance.
 
@@ -36,9 +38,9 @@ Connect your existing presence detection to the two buttons using the `button.pr
 | Manual change | Night control yields for 30 minutes by default. On recovery it restores only settings it still owns. |
 | Cold bedroom | Sustained cold readings can trigger temporary heat. The thresholds depend on occupancy. A readback confirms the setting. Compressor operation needs separate evidence. |
 
-Night control normally reviews conditions every 30 minutes. It can stop heat earlier at the upper bedroom target. Automatic settings are limited to 22.5–25.5 °C. The published release uses 0.5 °C steps. The candidate uses the smallest step that the thermostat accepts and Home Assistant can report exactly. Fan choices are limited to supported modes from `auto`, `low` and `medium`. The controller assumes roughly a 1 °C gap between the wall temperature and the setpoint needed to start heating. Check how your thermostat actually behaves.
+Night control normally reviews conditions every 30 minutes. It can stop heat earlier at the upper bedroom target. Automatic settings are limited to 22.5–25.5 °C. The controller uses the smallest step the thermostat accepts and Home Assistant can report exactly. Fan choices are limited to supported modes from `auto`, `low` and `medium`. The controller assumes roughly a 1 °C gap between the wall temperature and the setpoint needed to start heating. Check how your thermostat actually behaves.
 
-## Household preferences in the 1.16 candidate
+## Household preferences
 
 Wait for trips and pending recovery to finish, choose **Paused** and **Local only**, then open **Settings → Devices & services → Bedroom Heat → Configure**. The last step saves all three pages together and reloads the entry. Control stays paused. Use **Reconfigure** to change devices, the preheat ceiling or the display setting.
 
@@ -55,9 +57,9 @@ Wait for trips and pending recovery to finish, choose **Paused** and **Local onl
 
 Cold protection still requires 15 minutes of cold readings and 10 minutes of recovery. The cold and recovery thresholds are 20.5/21.5 °C when home, 19.5/20.5 °C when away and 20/21 °C when occupancy is unknown. Do not rely on this integration as the only means of protecting your home from cold.
 
-In **1.16.0b5**, cold protection checks progress every 30 minutes after the thermostat confirms the temporary setting. If the bedroom warms by less than 0.2 °C and remains at or below the cold threshold, the controller may raise the setting within the device limits. A higher scheduled return target can take effect sooner. Once someone is home, night control can take over a confirmed setting. Manual adjustments, stale readings and a hot living room can block an increase.
+Cold protection checks progress every 30 minutes after the thermostat confirms the temporary setting. When occupancy is known, the controller may raise the setting if the bedroom warms by less than 0.2 °C in that time and stays at or below the cold threshold. Device limits still apply. Scheduled preheating can request a higher setting as soon as it is due, even before the 30 minutes are up. Once someone is home, night control can take over a confirmed setting. Manual adjustments, stale readings and a hot living room can block an increase.
 
-## Learning your heating rate in candidate 1.16.0b5
+## Learning your heating rate
 
 Under **Configure**, use the last page to choose **Return heating model**. **Standard** is the default for new and existing homes. It keeps the existing temperature bands and adjustments. **Observe only** compares local predictions with later measurements while using standard timing. **Adaptive** can change a scheduled start by up to 10 minutes either way, within a total lead of 15–90 minutes. The target, manual override, night controls and cold protection keep their own rules.
 
@@ -75,7 +77,7 @@ For YAML use `learning_mode: observe` or `learning_mode: adaptive` at the sensor
 
 Back up the whole instance and choose an idle period. Pausing may start a restore, so check the equipment and wait for outstanding operations. Update using the original installation method. Replace the complete component directory for manual updates. Keep existing device mappings and check restored control modes after a restart.
 
-- **Existing UI installation** — Updating to `1.16.0b5` keeps legacy values by default. New UI installations enable **Translate entity states**. Review triggers, templates and select actions before changing this option. See the [migration checklist and examples](docs/automation.md).
+- **Existing UI installation** — Updates keep your current settings. Review triggers, templates and select actions before changing **Translate entity states**. See the [migration checklist and examples](docs/automation.md).
 - **Existing YAML installation** — Keep the five helpers and one sensor platform. The [example package](bedroom_heat.example.yaml) shows the required IDs. Replace the example devices, remove unused optional fields and load the package once. Pure YAML has no humidity control. A supplied `preferences.returns` mapping replaces the entire week. Omit unsupported fields on earlier versions.
 - **Keep existing Apple Home buttons** — When idle, paused and local only, remove just the `platform: bedroom_heat` sensor entry. Keep the package, both buttons, both selectors and the date/time helper. Check the configuration and restart. Add the integration with the original devices and choose **Keep the five legacy YAML helpers**. Leave translated states off to preserve existing sensor templates. Keep using `input_button.press` for these buttons. Re-enter any YAML preferences under **Configure**.
 - **Recovery** — For a mapping conflict, restore the original devices and complete pending work. Avoid editing or clearing `.storage`. If a command is unconfirmed, check the actual thermostat, fan or ventilation switch and the original settings shown on **Heating status**. Before downgrading, wait for recovery, pause, select local only and remove fields unsupported by the older version. Restore the matching full backup if in doubt.
