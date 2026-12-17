@@ -5,7 +5,7 @@
 从仓库根目录运行。该组测试使用 Python 自带的测试框架，替代 Home Assistant 的设备和服务接口。验证过的本地解释器是 Python 3.15。
 
 ```sh
-python3 -B -m unittest test_boost_review test_boost_thermostat test_learning test_thermostat test_preferences test_night test_night_control test_living_balance test_replay_balance test_entity_config test_config_entry test_preheat_target test_humidity_policy test_humidifier_core test_release
+python3 -B -m unittest test_boost_review test_boost_thermostat test_learning test_thermostat test_preferences test_night test_night_control test_living_balance test_replay_balance test_entity_config test_config_entry test_preheat_target test_humidity_policy test_humidifier_core test_refill test_release
 ```
 
 这一步检查温度边界、持续偏热的证据、重新上报与过期、设备映射、手动接管、异步执行后的复核和回放。单独运行它无法确认 Home Assistant 是否能加载平台。
@@ -44,7 +44,7 @@ python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 | `marketplace` | 使用 HA 2026.11.3 内置的商店代码检查目录识别、提取结果和清单。传入源码归档时对照真实的 Git 文件树 |
 | `arrival` | 第一人到家、状态交接、客厅连续上报和卧室达标时收热 |
 | `cold` | 低温保护、读数失效、手动操作、设备断开与恢复 |
-| `humidifier` | 在原值和翻译模式下分别验证冷天封顶、主人改动让出、迟到和缺失的回显、仅记录、设备离开自动、设备缺失、重启、°F 天气、设备范围、调用中卸载、定期存盘 |
+| `humidifier` | 在原值和翻译模式下分别验证冷天封顶、手动优先、回读、仅记录、模式、离线、重载、°F 天气、设备范围、卸载、定期存盘，以及离家降档、提前恢复、湿度断报、站内提醒和撤销、手机两档提醒与重载去重、推送阻塞期间恢复湿度和卸载。使用合成手机注册和模拟通知服务，不向真实设备发消息 |
 
 [运行脚本](../verify_ha.py) 将组件、测试、示例、研究脚本及可选的 Git 源码归档打包后通过标准输入传给容器。Docker 使用 `--pull never`、`--network none` 和 `--rm`。`/config`、`/src`、`/tmp` 与 `/evidence` 都在容器内存中。它不挂载家庭目录，不使用生产密钥，退出后不保留容器内的文件。
 

@@ -79,6 +79,7 @@ class HumidifierCore:
         self.own = []
         self.own_until = self.last_write_at = self.hold_until = self.auto_since = None
         self.sent = None
+        self.away = None  # The exact target we requested for occupancy, not for the weather.
         self.left_auto = False
         self.cap = None
 
@@ -104,6 +105,7 @@ class HumidifierCore:
         self.own = [_int(value) for value in own]
         self.own_until = _maybe(_time, saved["own_until"])
         self.sent = sent
+        self.away = _maybe(_int, saved.get("away"))
         self.gave_up = _maybe(_int, saved["gave_up"])
         self.last_write_at = _maybe(_time, saved["last_write_at"])
         self.hold_until = _maybe(_time, saved["hold_until"])
@@ -121,6 +123,7 @@ class HumidifierCore:
             "own": list(self.own),
             "own_until": self.own_until,
             "sent": dict(self.sent) if self.sent else None,
+            "away": self.away,
             "gave_up": self.gave_up,
             "last_write_at": self.last_write_at,
             "hold_until": self.hold_until,
@@ -140,12 +143,18 @@ class HumidifierCore:
     def _expire_own(self, now):
         if self.sent is None and self.own_until is not None and now > self.own_until:
             self.own, self.own_until = [], None
+            if self.away != self.last_seen:
+                self.away = None
 
     def start(self, reading, now):
         self.monitoring = True
         self._expire_own(now)
         if reading.available:
             self._gate(reading, now)
+        if self.away is not None:
+            # Observe the first reading against the saved setback, even if startup
+            # is offline. A different target still belongs to the owner.
+            return
         if reading.valid_target:
             self.last_seen = reading.target
             if reading.target not in self.own:
@@ -156,7 +165,9 @@ class HumidifierCore:
 
     def stop(self):
         self.monitoring = False
-        self.last_seen = self.hold_until = self.sent = self.gave_up = None
+        if self.away is None:
+            self.last_seen = None
+        self.hold_until = self.sent = self.gave_up = None
 
     def holding(self, now):
         return self.hold_until is not None and now < self.hold_until
@@ -178,10 +189,13 @@ class HumidifierCore:
         self.last_seen = target
         if self.sent is not None and target == self.sent["value"]:
             self.own, self.own_until, self.sent, self.gave_up = [], None, None, None
+            if target != self.away:
+                self.away = None
             return "late_echo" if self.holding(now) else "confirmed"
         if target in self.own:
             return "late_echo" if self.holding(now) else "own_echo"
         self.owner = target
+        self.away = None
         self.hold_until = now + HOLD_S
         self.sent = self.gave_up = None
         return "owner"
@@ -210,13 +224,16 @@ class HumidifierCore:
                 return self._write("retry", value, writable, retry=True)
             self.gave_up, self.sent = value, None
             return Decision("gave_up", gave_up=value)
+        if self.gave_up != target:
+            self.gave_up = None
         if target == reading.target:
             return Decision("steady")
         if self.gave_up is not None:
-            if self.gave_up == target:
-                return Decision("gave_up")
-            self.gave_up = None
-        if self.last_write_at is not None and now - self.last_write_at < SPACING_S:
+            return Decision("gave_up")
+        # Do not keep a confirmed away setback after arrival or when the room dries out.
+        # An identical target chosen by the owner or the weather never earns this exception.
+        releasing = self.away is not None and reading.target == self.away
+        if not releasing and self.last_write_at is not None and now - self.last_write_at < SPACING_S:
             return Decision("spacing")
         return self._write("lower" if target < self.owner else "restore", target, writable)
 
@@ -226,8 +243,10 @@ class HumidifierCore:
             return Decision(reason, send=value, retry=retry)
         return Decision(reason, would_send=value)
 
-    def sending(self, value, now, *, retry):
+    def sending(self, value, now, *, retry, away=False):
         self._snapshot = self.to_dict()
+        if away:
+            self.away = value
         if value not in self.own:
             self.own.append(value)
         self.own_until = now + OWN_TTL_S

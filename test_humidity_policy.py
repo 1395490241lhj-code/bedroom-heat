@@ -63,5 +63,42 @@ class ColdCapTests(unittest.TestCase):
             self.assertEqual(correction(bad), 0)
 
 
+class AwayTests(unittest.TestCase):
+    def test_sensor_validation_keeps_water_and_humidity_distinct(self):
+        from custom_components.bedroom_heat.humidity_policy import percent_reading
+
+        self.assertEqual(percent_reading("0", "%", None, water=True), 0)
+        self.assertEqual(percent_reading("99.1", "%", "humidity"), 99.1)
+        for v in ("unknown", "NaN", -1, "100.1", True, None, float("inf")):
+            self.assertIsNone(percent_reading(v, "%", None))
+        self.assertIsNone(percent_reading(50, "°C", None))
+        self.assertIsNone(percent_reading(50, "%", "battery", water=True))
+        self.assertIsNone(percent_reading(50, "%", "humidity", water=True))
+        self.assertIsNone(percent_reading(50, "%", "water"))
+
+    def test_only_confirmed_today_and_daytime_can_save(self):
+        from custom_components.bedroom_heat.humidity_policy import away_target
+
+        for presence, today, hour, reason in (("unknown", True, 10, "unknown"), ("home", True, 10, "home"),
+                                             ("away", False, 8, "unknown"), ("away", True, 7, "outside_hours"),
+                                             ("away", True, 17, "outside_hours")):
+            self.assertEqual(away_target(55, 1, 40, 50, presence, today, hour, True), (55, reason))
+
+    def test_hysteresis_owner_cold_limit_and_device_minimum(self):
+        from custom_components.bedroom_heat.humidity_policy import away_target
+
+        def choose(room, active=False, base=55, minimum=1, floor=40):
+            return away_target(base, minimum, floor, room, "away", True, 8, active)
+        self.assertEqual(choose(45.99), (55, "waiting"))
+        self.assertEqual(choose(46), (43, "saving"))
+        self.assertEqual(choose(43.1, True), (43, "saving"))
+        self.assertEqual(choose(43, True), (55, "near_floor"))
+        self.assertEqual(choose(52, floor=45), (48, "saving"))
+        self.assertEqual(choose(51, minimum=45), (55, "limited"))
+        self.assertEqual(choose(51, base=40), (40, "limited"))
+        self.assertEqual(choose(39, True, base=35), (35, "limited"))
+        self.assertEqual(choose(None, True), (55, "stale"))
+        self.assertEqual(choose(55, base=None), (None, "limited"))
+
 if __name__ == "__main__":
     unittest.main()

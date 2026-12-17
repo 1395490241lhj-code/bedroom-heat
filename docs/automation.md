@@ -2,9 +2,9 @@
 
 [简体中文指南](../README.md) · [English guide](../README.en.md)
 
-`1.16.0b5` 是未发布候选版。新建图形配置默认开启「使用可翻译的实体状态」。升级旧条目或保留纯 YAML 配置时，原始值默认不变。已发布的 `1.15.0b2` 使用旧值。
+新建图形配置默认开启「使用可翻译的实体状态」。升级旧条目或保留纯 YAML 配置时，原始值默认不变。以下离家节水和水位字段尚未包含在 `1.16.0b5` 中。
 
-The unpublished `1.16.0b5` candidate enables **Translate entity states** for new UI entries. Existing entries and pure YAML installations keep legacy values on upgrade. The published `1.15.0b2` uses legacy values.
+New UI entries enable **Translate entity states** by default. Existing entries and pure YAML installations keep legacy values on upgrade. The away humidity and water level fields below are not in `1.16.0b5`.
 
 ## 先检查实际值 · Check the raw state first
 
@@ -38,6 +38,17 @@ Go to **Developer tools → States** and note each entity ID, raw state and attr
 | 夜间决策 · Night decision | `夜间调控`, `夜间调控理由` | `night_action`, `night_reason` or `advice` |
 | 未确认恢复 · Unconfirmed night recovery | `夜间恢复原设定未获确认` 及原设定 | `night_restore_failed`, `original_setpoint_c`, `original_fan` |
 | 加湿器上限与目标 · Humidity limit and target | `冷天上限_%`, `计算目标_%` | `cap`, `target` |
+| 卧室湿度和下限 · Room humidity and floor | `卧室湿度_%`, `实测下限_%` | `bedroom_humidity`, `away_humidity_floor` |
+| 离家节水 · Water saving | `离家节水` → `离家节水` | `away_humidity` → `saving` |
+| 水位与提示 · Tank level and reminder | `水位_%`, `水位状态` → `正常`, `请补水`, `水位未知` | `water_level`, `water_status` → `normal`, `low`, `unknown` |
+
+向一部手机发送两档提醒时，可直接配置「补水提醒接收手机」，无需自动化。若使用下列自定义自动化，请将该选项留空，避免重复推送。
+
+自定义提醒可在 HA 自动化中选「加湿器调节状态」，监听属性 `water_status` 从 `normal` 变为 `low`，动作选择自己的手机通知服务。旧式实体用「水位状态」从「正常」变为「请补水」。只监听这个变化可避免每次水位更新都发送提醒，也会跳过从未知直接变为低水位的情况。
+
+For two alerts on one phone, select **Phone for refill reminders** in the integration. To avoid duplicates, leave that field blank when using a custom automation.
+
+For a custom alert, use a state trigger on the humidity status sensor's `water_status` attribute, from `normal` to `low`. Select your phone's notification action. This avoids repeated alerts on every level update and skips transitions directly from unknown to low.
 
 温度和风档等细节随场景出现。缺失的温度不代表 0°C。HA 自身的 `unknown` 和 `unavailable` 也不表示全家离家。一个只读模板可以同时兼容两种居住状态格式。
 

@@ -1,18 +1,39 @@
 """User-confirmed device mapping without service calls, helper creation or Store writes."""
 from homeassistant.config_entries import ConfigFlow, OptionsFlowWithReload
 from homeassistant.core import callback
-from homeassistant.helpers import selector
+from homeassistant.helpers import entity_registry, selector
 from homeassistant.helpers.storage import Store
 
 from .config import vol
+from .humidity_policy import percent_reading
 from .learning import MODES
 from .policy import PREHEAT_CAP, TARGET, setpoint, supports_targets
 from .preferences import DAYS, PRIORITIES, RANGES, Preferences
 from .thermostat import Grid, detect, device_attributes
 from .settings import DOMAIN, bindings, check_store, legacy_ready, pending
 
+HUMIDITY_SENSORS = ("bedroom_humidity_sensor", "water_level_sensor")
 DOMAINS = {"thermostat": "climate", "bedroom_sensor": "sensor", "living_sensor": "sensor",
-           "weather": "weather", "erv_switch": "switch", "humidifier": "humidifier"}
+           "weather": "weather", "erv_switch": "switch", "humidifier": "humidifier",
+           **dict.fromkeys(HUMIDITY_SENSORS, "sensor")}
+
+
+class HumidityFloorSelector(selector.NumberSelector):
+    """Do not let a boolean become a 1% floor through NumberSelector's float coercion."""
+
+    def __call__(self, data):
+        if isinstance(data, bool):
+            raise vol.Invalid("Expected a humidity percentage")
+        return super().__call__(data)
+
+
+class RefillSelector(selector.BooleanSelector):
+    """Require an explicit switch value. Coercing the string 'false' would enable alerts."""
+
+    def __call__(self, data):
+        if not isinstance(data, bool):
+            raise vol.Invalid("Expected a notification switch")
+        return data
 
 
 def fields(new, localized=True):
@@ -20,12 +41,42 @@ def fields(new, localized=True):
     for key, domain in DOMAINS.items():
         required = vol.Required if key in ("thermostat", "bedroom_sensor") else vol.Optional
         schema[required(key)] = selector.EntitySelector({"filter": {"domain": domain}})
+    schema[vol.Optional("away_humidity_floor", default=40)] = HumidityFloorSelector(
+        {"min": 1, "max": 94, "step": 1, "unit_of_measurement": "%", "mode": "box"})
+    schema[vol.Optional("refill_notification", default=False)] = RefillSelector()
+    schema[vol.Optional("refill_notify")] = selector.EntitySelector(
+        {"filter": {"domain": "notify", "integration": "mobile_app"}})
     schema[vol.Required("preheat_cap", default=PREHEAT_CAP)] = selector.NumberSelector(
         {"min": TARGET, "max": PREHEAT_CAP, "step": 0.5, "unit_of_measurement": "°C", "mode": "slider"})
     if new:
         schema[vol.Optional("reuse_helpers", default=False)] = selector.BooleanSelector()
     schema[vol.Required("localized_entities", default=localized)] = selector.BooleanSelector()
     return vol.Schema(schema)
+
+
+def bind_refill_phone(hass, data, previous):
+    """Pin one Mobile App registration, including across the extra setpoint step."""
+    recipient = data.get("refill_notify")
+    pending_id = data.pop("refill_notify_id", None)
+    if not recipient:
+        return None
+    if "water_level_sensor" not in data:
+        return "needs_water_level"
+    if not isinstance(recipient, str) or not recipient.startswith("notify."):
+        return "invalid_refill_phone"
+    item = entity_registry.async_get(hass).async_get(recipient)
+    if not item or item.platform != "mobile_app" or item.disabled_by or item.entity_id != recipient:
+        return "invalid_refill_phone"
+    unchanged = previous and previous.get("refill_notify") == recipient
+    if (unchanged and previous.get("refill_notify_id") != item.id
+            or pending_id is not None and pending_id != item.id):
+        return "refill_phone_changed"
+    # A new notify entity has an unknown last-send time until the first notification.
+    state = hass.states.get(recipient)
+    if not unchanged and (not state or state.state == "unavailable" or state.attributes.get("restored")):
+        return "invalid_refill_phone"
+    data["refill_notify_id"] = item.id
+    return None
 
 
 def validate(hass, data, previous=None):
@@ -35,12 +86,25 @@ def validate(hass, data, previous=None):
     for key, domain in DOMAINS.items():
         if key not in data:
             continue
-        if key == "humidifier" and previous and previous.get(key) == data[key]:
-            continue  # An unchanged humidifier may be offline while other settings change.
+        if key in HUMIDITY_SENSORS and "humidifier" not in data:
+            errors[key] = "needs_humidifier"
+            continue
         state = hass.states.get(data[key])
+        if previous and previous.get(key) == data[key]:
+            if key == "humidifier":
+                continue
+            if key in HUMIDITY_SENSORS and (not state or state.state in ("unknown", "unavailable")
+                                             or state.attributes.get("restored")):
+                continue  # Offline sensors should not prevent unrelated changes.
         if (not state or not data[key].startswith(domain + ".")
                 or state.state in ("unknown", "unavailable") or state.attributes.get("restored")):
             errors[key] = "unavailable"
+        elif key in HUMIDITY_SENSORS:
+            attrs = state.attributes
+            water = key == "water_level_sensor"
+            if percent_reading(state.state, attrs.get("unit_of_measurement"), attrs.get("device_class"),
+                               water=water) is None:
+                errors[key] = "water_percent" if water else "humidity_percent"
         elif domain == "sensor":
             try:
                 valid = 5 <= float(state.state) <= 40
@@ -56,6 +120,16 @@ def validate(hass, data, previous=None):
                 errors[key] = "range"
     if "humidifier" in data and "weather" not in data:
         errors["humidifier"] = "needs_weather"
+    if "bedroom_humidity_sensor" in data:
+        if data.get("water_level_sensor") == data["bedroom_humidity_sensor"]:
+            errors["water_level_sensor"] = "duplicate_humidity"
+        floor = data.get("away_humidity_floor", 40)
+        if type(floor) not in (int, float) or not 1 <= floor <= 94 or floor != int(floor):
+            errors["away_humidity_floor"] = "invalid_humidity_floor"
+    if data.get("refill_notification") and "water_level_sensor" not in data:
+        errors["refill_notification"] = "needs_water_level"
+    if problem := bind_refill_phone(hass, data, previous):
+        errors["refill_notify"] = problem
     if data.get("living_sensor") == data["bedroom_sensor"]:
         errors["living_sensor"] = "duplicate"
     if data.get("preheat_cap") not in (24, 24.5, 25, 25.5):
@@ -133,6 +207,12 @@ class BedroomHeatFlow(ConfigFlow, domain=DOMAIN):
             errors = validate(self.hass, data, entry.data if entry else None)
             options = dict(entry.options) if entry else {}
             if not errors:
+                if "bedroom_humidity_sensor" in data:
+                    data["away_humidity_floor"] = int(data.get("away_humidity_floor", 40))
+                else:
+                    data.pop("away_humidity_floor", None)
+                if "water_level_sensor" not in data:
+                    data.pop("refill_notification", None)
                 prefs = Preferences.parse(options.get("preferences", {}), device_targets=True)
                 attrs = device_attributes(self.hass, self.hass.states.get(data["thermostat"]))
                 kind, grid = detect(attrs), Grid.from_attrs(attrs)

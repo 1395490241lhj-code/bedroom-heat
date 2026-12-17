@@ -193,5 +193,77 @@ class OwnershipTests(unittest.TestCase):
         core = HumidifierCore("humidifier.a", saved)
         self.assertEqual((core.monitoring, core.owner, core.sent), (False, None, None))
 
+
+    def test_confirmed_away_release_bypasses_spacing_only_on_its_own_target(self):
+        for target in (55, 50, 40):
+            core = running()
+            core.sending(43, 10, retry=False, away=True)
+            self.assertEqual(core.observe(r(43), 11), "confirmed")
+            again = HumidifierCore("humidifier.a", core.to_dict())
+            self.assertEqual(again.decide(r(43), target, 12, writable=True).send, target)
+            self.assertIsNone(again.decide(r(43), target, 12, writable=False).send)
+            again.sending(target, 12, retry=False)
+            self.assertEqual(again.observe(r(target), 13), "confirmed")
+            self.assertIsNone(again.away)
+            self.assertEqual(again.decide(r(target), 45, 14, writable=True), Decision("spacing"))
+
+    def test_same_value_from_weather_does_not_bypass_spacing(self):
+        core = running()
+        core.sending(43, 10, retry=False)
+        core.observe(r(43), 11)
+        self.assertEqual(core.decide(r(43), 55, 12, writable=True), Decision("spacing"))
+
+    def test_inflight_setback_overtaken_by_arrival_can_still_be_undone(self):
+        core = running()
+        core.sending(43, 10, retry=False, away=True)
+        self.assertEqual(core.decide(r(55), 55, 15, writable=True), Decision("steady"))
+        core.observe(r(43), 20)
+        self.assertEqual(core.decide(r(43), 55, 25, writable=True).send, 55)
+
+    def test_away_release_never_wins_over_owner_or_mode(self):
+        core = running()
+        core.sending(43, 10, retry=False, away=True)
+        core.observe(r(43), 11)
+        self.assertIsNone(core.decide(r(43, mode="sleep"), 55, 12, writable=True).send)
+        self.assertEqual(core.observe(r(49), 13), "owner")
+        self.assertIsNone(core.away)
+        self.assertIsNone(core.decide(r(49), 43, 14, writable=True).send)
+        self.assertEqual(core.owner, 49)
+
+    def test_saved_legacy_state_and_cancelled_setback(self):
+        saved = running().to_dict()
+        saved.pop("away", None)
+        core = HumidifierCore("humidifier.a", saved)
+        self.assertEqual(core.owner, 55)
+        core.sending(43, 10, retry=False, away=True)
+        core.cancel_sending()
+        self.assertIsNone(core.away)
+        self.assertIsNone(core.sent)
+        self.assertEqual(core.owner, 55)
+
+    def test_stopping_then_resuming_retains_only_our_confirmed_away_target(self):
+        core = running()
+        core.sending(43, 10, retry=False, away=True)
+        core.observe(r(43), 11)
+        core.stop()
+        for actual in (43, 49):
+            again = HumidifierCore("humidifier.a", core.to_dict())
+            again.start(r(actual), 2000)
+            again.observe(r(actual), 2000)
+            self.assertEqual(again.owner, 55 if actual == 43 else actual)
+            self.assertEqual(again.decide(r(actual), again.owner, 2001, writable=True).send,
+                             55 if actual == 43 else None)
+
+    def test_a_different_steady_target_resets_the_previous_restore_failure(self):
+        core = running()
+        core.sending(43, 10, retry=False, away=True)
+        core.observe(r(43), 11)
+        core.sending(55, 15, retry=False)
+        core.sending(55, 135, retry=True)
+        self.assertEqual(core.decide(r(43), 55, 255, writable=True).reason, "gave_up")
+        self.assertEqual(core.decide(r(43), 43, 900, writable=True).reason, "steady")
+        again = HumidifierCore("humidifier.a", core.to_dict())
+        self.assertEqual(again.decide(r(43), 55, 901, writable=True).send, 55)
+
 if __name__ == "__main__":
     unittest.main()

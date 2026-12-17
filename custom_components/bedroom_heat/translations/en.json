@@ -11,6 +11,11 @@
           "weather": "Weather",
           "erv_switch": "Ventilation switch",
           "humidifier": "Humidifier",
+          "bedroom_humidity_sensor": "Bedroom humidity for away control",
+          "water_level_sensor": "Humidifier water level",
+          "away_humidity_floor": "Minimum bedroom humidity while away",
+          "refill_notification": "Show refill notifications in Home Assistant",
+          "refill_notify": "Phone for refill reminders",
           "preheat_cap": "Return preheat ceiling",
           "reuse_helpers": "Keep the five legacy YAML helpers",
           "localized_entities": "Translate entity states"
@@ -20,6 +25,11 @@
           "living_sensor": "Without this reading the controller cannot detect an overheated living room.",
           "erv_switch": "Only select ventilation equipment that this controller may switch on and off.",
           "humidifier": "Optional. Select a weather entity as well. The humidity cap starts off and can be tested in Record only mode.",
+          "bedroom_humidity_sensor": "Optional. Choose a separate humidity sensor (%) to save water from 08:00 to 17:00 after everyone leaves. Use a sensor that reports at least every 10 minutes.",
+          "water_level_sensor": "Optional. Choose a tank level sensor (%). At 20% or less, the humidity status shows a refill reminder.",
+          "away_humidity_floor": "Used only with a bedroom humidity sensor. At a 40% floor, saving starts at 46% and ends at 43%. The original setting and cold-weather limit still apply.",
+          "refill_notification": "Show an in-app reminder when a water level sensor is selected and both controls are Automatic. Phone notifications are configured separately.",
+          "refill_notify": "Optional. Select one Companion App notification entity and a water level sensor. With both controls set to Automatic, the phone gets one alert at 20% or less and another after 10 minutes at 0%. Delivery may use the cloud. Leave blank to disable phone alerts.",
           "preheat_cap": "Limits return preheating only. Night and cold protection limits stay the same.",
           "reuse_helpers": "For migration only. Preserve existing buttons, selectors, return time and Apple Home automations.",
           "localized_entities": "Uses stable state codes and translated labels. Changing this setting affects select actions, state triggers and attribute templates. Existing YAML helpers keep their values.",
@@ -37,6 +47,11 @@
           "weather": "Weather",
           "erv_switch": "Ventilation switch",
           "humidifier": "Humidifier",
+          "bedroom_humidity_sensor": "Bedroom humidity for away control",
+          "water_level_sensor": "Humidifier water level",
+          "away_humidity_floor": "Minimum bedroom humidity while away",
+          "refill_notification": "Show refill notifications in Home Assistant",
+          "refill_notify": "Phone for refill reminders",
           "preheat_cap": "Return preheat ceiling",
           "localized_entities": "Translate entity states"
         },
@@ -45,6 +60,11 @@
           "living_sensor": "Without this reading the controller cannot detect an overheated living room.",
           "erv_switch": "Only select ventilation equipment that this controller may switch on and off.",
           "humidifier": "Optional. Select a weather entity as well. The humidity cap starts off and can be tested in Record only mode.",
+          "bedroom_humidity_sensor": "Optional. Choose a separate humidity sensor (%) to save water from 08:00 to 17:00 after everyone leaves. Use a sensor that reports at least every 10 minutes.",
+          "water_level_sensor": "Optional. Choose a tank level sensor (%). At 20% or less, the humidity status shows a refill reminder.",
+          "away_humidity_floor": "Used only with a bedroom humidity sensor. At a 40% floor, saving starts at 46% and ends at 43%. The original setting and cold-weather limit still apply.",
+          "refill_notification": "Show an in-app reminder when a water level sensor is selected and both controls are Automatic. Phone notifications are configured separately.",
+          "refill_notify": "Optional. Select one Companion App notification entity and a water level sensor. With both controls set to Automatic, the phone gets one alert at 20% or less and another after 10 minutes at 0%. Delivery may use the cloud. Leave blank to disable phone alerts.",
           "preheat_cap": "Limits return preheating only. Night and cold protection limits stay the same.",
           "localized_entities": "Uses stable state codes and translated labels. Changing this setting affects select actions, state triggers and attribute templates. Existing YAML helpers keep their values.",
           "bedroom_sensor": "Use a separate Celsius sensor that reports at least every 10 minutes.",
@@ -73,7 +93,15 @@
       "needs_weather": "Select a weather entity to use the humidifier.",
       "below_home": "Choose a ceiling at least as high as your return setpoint, or lower the return setpoint under Configure first.",
       "device_limits": "The away or home setpoint does not match the thermostat range or step. Check the device limits and setpoints.",
-      "invalid_targets": "Choose supported values. Away must be below Return, and Return must not exceed the preheat ceiling."
+      "invalid_targets": "Choose supported values. Away must be below Return, and Return must not exceed the preheat ceiling.",
+      "needs_humidifier": "Select a humidifier to use this sensor.",
+      "needs_water_level": "Select a water level sensor or turn off in-app reminders and clear the phone selection.",
+      "duplicate_humidity": "Use separate sensors for bedroom humidity and tank level.",
+      "humidity_percent": "Choose a bedroom humidity sensor reporting 0 to 100%.",
+      "water_percent": "Choose a water level sensor reporting 0 to 100%.",
+      "invalid_humidity_floor": "Enter a whole number from 1 to 94%.",
+      "invalid_refill_phone": "Choose an available Companion App notification entity or clear the phone selection.",
+      "refill_phone_changed": "The phone registration changed. Clear the phone selection and save before choosing it again."
     },
     "abort": {
       "yaml_active": "The YAML controller is active. Keep it or follow the migration guide to remove only the sensor platform and restart.",
@@ -721,7 +749,8 @@
           "spacing": "Waiting between adjustments",
           "lower": "Lowering the target",
           "restore": "Restoring the chosen target",
-          "record_only": "Recording a proposed setting"
+          "record_only": "Recording a proposed setting",
+          "refill": "Refill the humidifier"
         },
         "state_attributes": {
           "cap": {
@@ -783,6 +812,36 @@
             "name": "Retry limit",
             "state": {
               "active": "Two attempts failed. Waiting for a different target."
+            }
+          },
+          "bedroom_humidity": {
+            "name": "Measured bedroom humidity (%)"
+          },
+          "away_humidity_floor": {
+            "name": "Away humidity floor (%)"
+          },
+          "away_humidity": {
+            "name": "Water saving while away",
+            "state": {
+              "home": "Someone is home",
+              "outside_hours": "Outside daytime hours",
+              "unknown": "No confirmed departure today",
+              "stale": "Waiting for current readings",
+              "waiting": "Waiting for humidity to rise",
+              "saving": "Saving water",
+              "near_floor": "Humidity near the minimum",
+              "limited": "Limited by the chosen target, cold weather or device range"
+            }
+          },
+          "water_level": {
+            "name": "Water level (%)"
+          },
+          "water_status": {
+            "name": "Water tank",
+            "state": {
+              "normal": "Sufficient",
+              "low": "Refill needed",
+              "unknown": "Water level unknown"
             }
           }
         }

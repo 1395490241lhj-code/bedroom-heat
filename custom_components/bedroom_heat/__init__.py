@@ -2,6 +2,22 @@
 from .settings import DOMAIN, LEGACY, Runtime, bindings, check_store, legacy_ready, platform_groups
 
 
+async def async_remove_entry(hass, entry):
+    """Remove reminders only when their owning entry is deleted."""
+    from homeassistant.helpers.storage import Store
+
+    from .humidifier_control import REFILL_ID
+    from .refill import store_key
+
+    await Store(hass, 1, store_key(entry)).async_remove()
+    binding = hass.data.get(REFILL_ID)
+    if binding and binding[0] == entry.entry_id:
+        hass.data.pop(REFILL_ID, None)
+        if hass.services.has_service("persistent_notification", "dismiss"):
+            await hass.services.async_call("persistent_notification", "dismiss",
+                                           {"notification_id": REFILL_ID}, blocking=True)
+
+
 async def async_setup_entry(hass, entry):
     from homeassistant.core import callback
     from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady

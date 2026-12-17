@@ -73,6 +73,16 @@ For YAML use `learning_mode: observe` or `learning_mode: adaptive` at the sensor
 - **Ventilation** requires a switch the controller may operate. Night control may pause ventilation within the overlap between your configured window and 20:00–08:00. If a restart is unconfirmed, check the switch. A service call alone does not establish that ventilation has resumed.
 - **AI advice** is optional. Choose **Local only** to prevent AI Task requests. Pausing heat alone can still allow advice requests. Set up a structured-output AI Task entity separately for OpenAI, Claude or Gemini. If the preferred provider is unavailable, other configured providers may be tried. Review every available provider before enabling cloud advice. Requests can include local time, occupancy, readings, trends, weather, target ranges, fan and ventilation state. The integration does not add addresses, entity lists or credentials. The AI integration manages credentials and billing. Local rules handle invalid or missing answers.
 
+## Daytime water saving and refill reminders (unreleased)
+
+These options are not in the published `1.16.0b5` build. During setup or **Reconfigure**, choose a humidifier and a weather entity. Choose either or both sensors and the reminders you want. Leaving the fields empty keeps the existing cold-weather control.
+
+- **Bedroom humidity for away control** uses a separate room sensor. With the default 40% floor, a confirmed last departure that day and a room reading of at least 46% allow a higher target to drop to 43% between 08:00 and 17:00 local time. When the room reaches 43%, someone arrives or the window ends, the normal target resumes, subject to the owner's setting and the cold-weather cap.
+- **Humidifier water level** takes a tank percentage. At 20% or less the humidity status shows a refill reminder. For a notification in Home Assistant, enable **Show refill notifications in Home Assistant** and set both controls to **Automatic**. A reading above 20% clears it.
+- **Phone for refill reminders** is optional and independent of the in-app reminder. After selecting the tank sensor, choose one Home Assistant Companion App notification entity. With both controls set to **Automatic**, the phone gets one alert at 20% or less and a second after 10 continuous minutes at 0%. A new cycle starts after two minutes above 20%. Delivery may use the cloud. Leave this field blank if you already use an automation to send refill alerts to your phone.
+
+Try **Record only** to check the readings and proposed targets first. Water supply, device capacity and the cold-weather cap can limit actual room humidity. See [automation values](docs/automation.md).
+
 ## Updates, migration and recovery
 
 Back up the whole instance and choose an idle period. Pausing may start a restore, so check the equipment and wait for outstanding operations. Update using the original installation method. Replace the complete component directory for manual updates. Keep existing device mappings and check restored control modes after a restart.

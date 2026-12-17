@@ -11,6 +11,11 @@
           "weather": "天气",
           "erv_switch": "新风开关",
           "humidifier": "加湿器",
+          "bedroom_humidity_sensor": "离家节水用的卧室湿度",
+          "water_level_sensor": "加湿器水位",
+          "away_humidity_floor": "离家卧室湿度下限",
+          "refill_notification": "在 Home Assistant 中提醒补水",
+          "refill_notify": "补水提醒接收手机",
           "preheat_cap": "回家预热设定上限",
           "reuse_helpers": "沿用旧版 YAML 的五个辅助实体",
           "localized_entities": "使用可翻译的实体状态"
@@ -20,6 +25,11 @@
           "living_sensor": "未选择时，无法根据客厅过热情况阻止升温。",
           "erv_switch": "仅选择确实允许温控系统开关的新风设备。",
           "humidifier": "可选。需同时选择天气。冷天湿度上限初始为关闭，建议先用「仅记录」观察。",
+          "bedroom_humidity_sensor": "可选。选择独立的湿度传感器（%）后，系统可在全家离开的当天 08:00 至 17:00 节水。请使用至少每 10 分钟上报一次的传感器。",
+          "water_level_sensor": "可选。选择以百分比上报水箱余量的传感器。水位降至 20% 或以下时，加湿器调节状态会提示补水。",
+          "away_humidity_floor": "仅在选择卧室湿度传感器后生效。例如下限为 40% 时，实测达到 46% 开始节水，降至 43% 时结束节水。仍受主人设定和冷天上限约束。",
+          "refill_notification": "选择水位传感器，且温控和加湿器调节均为「自动」时，在 Home Assistant 通知栏中提醒补水。手机推送单独设置。",
+          "refill_notify": "可选。选择一个 Home Assistant 手机 App 通知实体和水位传感器。温控和加湿器调节均为「自动」时，水位降至 20% 或以下推送一次，连续显示 0% 满 10 分钟再推送一次。提醒可能通过云端发送。留空可关闭手机推送。",
           "preheat_cap": "只限制回家预热，不改变夜间和低温保护上限。",
           "reuse_helpers": "仅供迁移。保留原按钮、模式和预计到家时间，继续使用原 Apple 家庭自动化。新装请勿勾选。",
           "localized_entities": "使用稳定的状态码，界面显示对应语言。切换前请核对选择器动作、状态触发器和属性模板。旧 YAML 辅助实体的取值保持不变。",
@@ -37,6 +47,11 @@
           "weather": "天气",
           "erv_switch": "新风开关",
           "humidifier": "加湿器",
+          "bedroom_humidity_sensor": "离家节水用的卧室湿度",
+          "water_level_sensor": "加湿器水位",
+          "away_humidity_floor": "离家卧室湿度下限",
+          "refill_notification": "在 Home Assistant 中提醒补水",
+          "refill_notify": "补水提醒接收手机",
           "preheat_cap": "回家预热设定上限",
           "localized_entities": "使用可翻译的实体状态"
         },
@@ -45,6 +60,11 @@
           "living_sensor": "未选择时，无法根据客厅过热情况阻止升温。",
           "erv_switch": "仅选择确实允许温控系统开关的新风设备。",
           "humidifier": "可选。需同时选择天气。冷天湿度上限初始为关闭，建议先用「仅记录」观察。",
+          "bedroom_humidity_sensor": "可选。选择独立的湿度传感器（%）后，系统可在全家离开的当天 08:00 至 17:00 节水。请使用至少每 10 分钟上报一次的传感器。",
+          "water_level_sensor": "可选。选择以百分比上报水箱余量的传感器。水位降至 20% 或以下时，加湿器调节状态会提示补水。",
+          "away_humidity_floor": "仅在选择卧室湿度传感器后生效。例如下限为 40% 时，实测达到 46% 开始节水，降至 43% 时结束节水。仍受主人设定和冷天上限约束。",
+          "refill_notification": "选择水位传感器，且温控和加湿器调节均为「自动」时，在 Home Assistant 通知栏中提醒补水。手机推送单独设置。",
+          "refill_notify": "可选。选择一个 Home Assistant 手机 App 通知实体和水位传感器。温控和加湿器调节均为「自动」时，水位降至 20% 或以下推送一次，连续显示 0% 满 10 分钟再推送一次。提醒可能通过云端发送。留空可关闭手机推送。",
           "preheat_cap": "只限制回家预热，不改变夜间和低温保护上限。",
           "localized_entities": "使用稳定的状态码，界面显示对应语言。切换前请核对选择器动作、状态触发器和属性模板。旧 YAML 辅助实体的取值保持不变。",
           "bedroom_sensor": "选择独立的摄氏温度传感器。建议每 10 分钟内至少上报一次。",
@@ -73,7 +93,15 @@
       "needs_weather": "使用加湿器需要同时选择天气。",
       "below_home": "预热上限不能低于回家设定。请先在「配置」中降低回家设定。",
       "device_limits": "离家或回家设定超出恒温器支持的温度范围或步进。请检查设备规格和设定。",
-      "invalid_targets": "请按设备步长选择温度。离家温度要低于回家温度，回家温度不能超过预热上限。"
+      "invalid_targets": "请按设备步长选择温度。离家温度要低于回家温度，回家温度不能超过预热上限。",
+      "needs_humidifier": "请先选择加湿器，再使用此传感器。",
+      "needs_water_level": "请选择水位传感器，或关闭站内补水提醒并清空接收手机。",
+      "duplicate_humidity": "请为卧室湿度和加湿器水位选择不同的传感器。",
+      "humidity_percent": "请选择读数为 0 至 100% 的卧室湿度传感器。",
+      "water_percent": "请选择读数为 0 至 100% 的水位传感器。",
+      "invalid_humidity_floor": "请输入 1 至 94 之间的整数百分比。",
+      "invalid_refill_phone": "请选择一个可用的 Home Assistant 手机 App 通知实体，或清空接收手机。",
+      "refill_phone_changed": "手机注册已更改。请先清空接收手机并保存，再重新选择。"
     },
     "abort": {
       "yaml_active": "原 YAML 控制器仍在运行。可继续使用原配置。如需迁移，请先按说明仅移除原 sensor 平台段并重启。",
@@ -721,7 +749,8 @@
           "spacing": "距上次调整不满 10 分钟",
           "lower": "压低目标",
           "restore": "恢复主人的目标",
-          "record_only": "仅记录建议目标"
+          "record_only": "仅记录建议目标",
+          "refill": "请补水"
         },
         "state_attributes": {
           "cap": {
@@ -783,6 +812,36 @@
             "name": "重试限制",
             "state": {
               "active": "两次调整均未获确认，等待目标变化。"
+            }
+          },
+          "bedroom_humidity": {
+            "name": "卧室实测湿度 (%)"
+          },
+          "away_humidity_floor": {
+            "name": "离家湿度下限 (%)"
+          },
+          "away_humidity": {
+            "name": "离家节水",
+            "state": {
+              "home": "有人在家",
+              "outside_hours": "当前不在节水时段",
+              "unknown": "今天尚未确认全家离家",
+              "stale": "等待读数更新",
+              "waiting": "等待湿度回升",
+              "saving": "正在节水",
+              "near_floor": "湿度接近下限",
+              "limited": "受主人设定、冷天上限或设备范围限制"
+            }
+          },
+          "water_level": {
+            "name": "剩余水位 (%)"
+          },
+          "water_status": {
+            "name": "水箱状态",
+            "state": {
+              "normal": "水位正常",
+              "low": "请补水",
+              "unknown": "水位未知"
             }
           }
         }

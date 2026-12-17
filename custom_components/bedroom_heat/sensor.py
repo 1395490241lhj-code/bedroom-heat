@@ -96,6 +96,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
         # status is added first, and this constructor does nothing that can fail.
         from .humidifier_control import HumidifierStatus
         runtime.humidifier_status = HumidifierStatus(entry, controls["control"])
+        if config.get("bedroom_humidity_sensor"):
+            status._humidity_changed = runtime.humidifier_status.schedule
         async_add_entities([runtime.humidifier_status])
 
 
@@ -110,6 +112,7 @@ class HeatingStatus(SensorEntity):
                  learning_mode="standard", learning_generation=0):
         super().__init__()
         self.installed = False
+        self._ready = False
         self._entry_id = entry_id
         self._localized = localized
         # Input helpers are managed outside this integration, even after a UI migration.
@@ -143,6 +146,7 @@ class HeatingStatus(SensorEntity):
         self._bindings = bindings({"thermostat": thermostat, "bedroom_sensor": bedroom_sensor,
                                    "erv_switch": erv_switch, "thermostat_type": thermostat_type})
         self._control_events = deque()
+        self._humidity_changed = None
         self._automatic_at_event = None
         self._setback = None
         self._last_departure_press = 0
@@ -277,6 +281,14 @@ class HeatingStatus(SensorEntity):
         if self._cold.reconcile_startup(self._unit()):
             await self._save()
         await self._tick(None)
+        if self._humidity_changed:
+            self._humidity_changed()
+
+    def humidity_presence(self):
+        """Only use ordered occupancy, never the trip schedule or a pending button."""
+        if not self.installed or not self._ready or any(signal for _, signal in self._control_events):
+            return None
+        return self._presence.state, self._presence.last_signal
 
     @staticmethod
     def _now():
@@ -899,6 +911,8 @@ class HeatingStatus(SensorEntity):
         now = self._now()
         if entity in (self._departure, self._arrival):
             await self._presence_press(entity, signal, now)
+            if self._humidity_changed:
+                self._humidity_changed()
             return
         if entity == self._mode:
             self._automatic_at_event = bool(after and after.state == self._automatic)

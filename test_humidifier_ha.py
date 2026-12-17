@@ -1,4 +1,4 @@
-"""Offline HA checks for the humidifier cold cap. Run python3 -B test_humidifier_ha.py in the HA image."""
+"""Offline HA humidifier checks. Run python3 -B test_humidifier_ha.py in the HA image."""
 import asyncio
 from pathlib import Path
 import shutil
@@ -9,14 +9,19 @@ from tempfile import TemporaryDirectory
 DOMAIN = "bedroom_heat"
 ROOT = Path(__file__).resolve().parent
 H, W = "humidifier.fixture", "weather.fixture"
+RH, WATER = "sensor.bedroom_humidity", "sensor.water_level"
+PHONE = "notify.fixture_iphone"
 # Same device as verify_config_flow.HUMIDIFIER. Each case runs from its own directory and cannot import it.
 HUMIDIFIER = {"humidity": 55, "current_humidity": 50, "mode": "auto", "min_humidity": 1, "max_humidity": 70,
               "available_modes": ["auto", "sleep", "manual_1", "manual_2", "manual_3", "manual_4", "manual_5"]}
 SETTINGS = {"thermostat": "climate.fixture", "bedroom_sensor": "sensor.bedroom", "preheat_cap": 25.5,
             "weather": W, "humidifier": H}
 COLD = {"temperature": -10.0, "temperature_unit": "°C"}  # 老式双层 gives a 40 % cap.
+WARM = {"temperature": 20.0, "temperature_unit": "°C"}
 CASES = ("cold", "owner", "late_echo", "no_echo", "record_only", "manual", "missing", "restart",
-         "fahrenheit", "device_range", "invalid_target", "unload_during_call", "periodic_save")
+         "fahrenheit", "device_range", "invalid_target", "unload_during_call", "periodic_save",
+         "away_arrival", "away_floor", "away_cold", "away_stale", "away_cancel", "away_unload", "refill",
+         "mobile_refill", "away_mobile_unload")
 M = 60
 BASE = """homeassistant:
   name: Fixture
@@ -43,10 +48,22 @@ async def exercise(case):
 
     hass = await bootstrap.async_setup_hass(RuntimeConfig(config_dir=str(ROOT), skip_pip=True))
     assert hass is not None
+    errors = []
+    loop = asyncio.get_running_loop()
+    previous_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _, context: errors.append(context))
     calls, offset, behaviour = [], [0], ["echo"]
     called, never = asyncio.Event(), asyncio.Event()
     # Real time plus a test offset: weather reports never look newer than the controller's clock.
     HumidifierStatus._now = staticmethod(lambda: dt_util.utcnow().timestamp() + offset[0])
+    away = case.startswith("away_")
+    if away:
+        # Keep actual button timestamps, sensor ages and local dates. Change just the hour.
+        hour = [7 if case == "away_floor" else 10]
+        HumidifierStatus._local = staticmethod(lambda stamp: dt_util.utc_from_timestamp(stamp).replace(hour=hour[0]))
+
+    def percent(entity, value):
+        hass.states.async_set(entity, str(value), {"unit_of_measurement": "%"})
 
     def device(**changes):
         state = hass.states.get(H)
@@ -56,6 +73,7 @@ async def exercise(case):
         pass
 
     async def set_humidity(call):
+        assert call.data["entity_id"] == H
         calls.append(call.data["humidity"])
         called.set()
         if behaviour[0] == "echo":
@@ -75,11 +93,53 @@ async def exercise(case):
         hass.states.async_set("sensor.bedroom", "22.5", {"unit_of_measurement": "°C"})
         hass.states.async_set("climate.fixture", "heat", {
             "current_temperature": 23.0, "target_temp_low": 21.5, "target_temp_high": 31})
-        hass.states.async_set(W, "cloudy", COLD)
+        hass.states.async_set(W, "cloudy", WARM if away or case == "mobile_refill" else COLD)
         device()
         flow = hass.config_entries.flow
         form = await flow.async_init(DOMAIN, context={"source": SOURCE_USER})
         settings = SETTINGS if localized else SETTINGS | {"localized_entities": False}
+        if away:
+            percent(RH, 46)
+            settings = settings | {"bedroom_humidity_sensor": RH, "away_humidity_floor": 40}
+        if case in ("refill", "mobile_refill", "away_mobile_unload"):
+            from homeassistant.components import persistent_notification
+            from homeassistant.core import callback
+            from homeassistant.helpers import entity_registry as er
+
+            notices, pushes = [], []
+            pushing = asyncio.Event()
+            registry = er.async_get(hass)
+            phone = registry.async_get_or_create("notify", "mobile_app", "fixture_iphone",
+                                                 suggested_object_id="fixture_iphone")
+            assert phone.entity_id == PHONE
+            hass.states.async_set(PHONE, "unknown")  # No previous delivery timestamp.
+
+            async def send_message(call):
+                pushes.append(dict(call.data))
+                if case == "away_mobile_unload":
+                    pushing.set()
+                    await never.wait()
+
+            def check_pushes(*levels):
+                assert len(pushes) == len(levels), pushes
+                for payload, level in zip(pushes, levels, strict=True):
+                    assert set(payload) == {"entity_id", "title", "message"}, payload
+                    assert payload["entity_id"] in (PHONE, [PHONE]), payload
+                    assert payload["title"] and payload["message"], payload
+                    assert f"{level}%" in payload["title"] + payload["message"], payload
+
+            hass.services.async_register("notify", "send_message", send_message)
+
+            @callback
+            def notify(action, updates):
+                if "bedroom_heat_refill" in updates:
+                    notices.append((action, updates["bedroom_heat_refill"]))
+
+            persistent_notification.async_register_callback(hass, notify)
+            percent(WATER, 30 if away else 20)
+            settings = settings | {"water_level_sensor": WATER, "refill_notification": case != "mobile_refill"}
+            if case != "refill":
+                settings["refill_notify"] = PHONE
         result = await flow.async_configure(form["flow_id"], settings)
         assert result["type"] == "create_entry", result.get("errors")
         entry = result["result"]
@@ -116,6 +176,12 @@ async def exercise(case):
         async def reload():
             assert await hass.config_entries.async_reload(entry.entry_id)
             await loaded()
+
+        async def press(key):
+            button = entry.runtime_data.controls[key]
+            await hass.services.async_call("button", "press", {"entity_id": button.entity_id}, blocking=True)
+            await hass.async_block_till_done()
+            assert entry.runtime_data.status._presence.state == ("away" if key == "departure" else "home")
 
         async def cold():
             await enable()
@@ -236,10 +302,206 @@ async def exercise(case):
             await settle(21 * M)  # Steady: only the cap's timestamp moves.
             later = (await Store(hass, 1, "bedroom_heat.humidifier").async_load())["state"]["cap"]["at"]
             assert later - first >= 10 * M, (first, later)
+        elif case == "away_unload":
+            await enable()
+            save = status()._save
+
+            async def interrupt_before_service():
+                if status().core.sent:
+                    called.set()
+                    await never.wait()
+                await save()
+
+            status()._save = interrupt_before_service
+            button = entry.runtime_data.controls["departure"]
+            await hass.services.async_call("button", "press", {"entity_id": button.entity_id}, blocking=True)
+            await asyncio.wait_for(called.wait(), 5)
+            async with asyncio.timeout(10):
+                assert await hass.config_entries.async_unload(entry.entry_id)
+            stored = (await Store(hass, 1, "bedroom_heat.humidifier").async_load())["state"]
+            assert not calls and stored["sent"] is None and stored["away"] is None
+        elif case == "away_mobile_unload":
+            await enable()
+            await press("departure")
+            assert calls == [43], calls
+            called.clear()
+            try:
+                percent(WATER, 10)
+                await asyncio.wait_for(pushing.wait(), 5)
+                # The phone service remains blocked while the bedroom needs its original target.
+                percent(RH, 43)
+                await asyncio.wait_for(called.wait(), 5)
+                assert calls == [43, 55], calls
+                async with asyncio.timeout(5):
+                    assert await hass.config_entries.async_unload(entry.entry_id)
+            finally:
+                never.set()
+            await hass.async_block_till_done()
+            check_pushes(10)
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await loaded()
+            check_pushes(10)  # Ambiguous delivery at unload must not be retried.
+            assert [action for action, _ in notices] == ["added"], notices
+        elif away:
+            await enable()
+            assert not calls, calls  # No explicit departure yet.
+            if case == "away_cancel":
+                save = status()._save
+
+                async def dry_during_save():
+                    await save()
+                    if status().core.sent:
+                        percent(RH, 42)
+
+                status()._save = dry_during_save
+            await press("departure")
+            if case == "away_cancel":
+                assert not calls and not status().core.sent and not status().core.away
+                status()._save = save
+                percent(RH, 46)
+                await settle()
+            if case == "away_floor":
+                assert not calls, calls
+                hour[0] = 8
+                await settle()
+            assert calls == [43] and status().core.owner == 55, calls
+            if localized:
+                attrs = hass.states.get(status().entity_id).attributes
+                assert attrs["bedroom_humidity"] == 46 and attrs["away_humidity_floor"] == 40
+                assert attrs["away_humidity"] == "saving"
+            if case == "away_arrival":
+                await reload()
+                assert calls == [43] and status().core.owner == 55, calls
+                await press("arrival")
+                assert calls == [43, 55], calls  # No timer tick or ten-minute wait.
+            elif case == "away_floor":
+                percent(RH, 43.1)
+                await hass.async_block_till_done()
+                assert calls == [43], calls
+                percent(RH, 43)
+                await hass.async_block_till_done()
+                assert calls == [43, 55], calls
+                if localized:
+                    assert hass.states.get(status().entity_id).attributes["away_humidity"] == "near_floor"
+            elif case == "away_stale":
+                await settle(601)
+                assert calls == [43, 55], calls
+            elif case == "away_cancel":
+                hour[0] = 17
+                await settle()
+                assert calls == [43, 55], calls
+            else:
+                hass.states.async_set(W, "cloudy", COLD)
+                await hass.async_block_till_done()
+                assert calls == [43, 40], calls
+                percent(RH, 39)
+                await press("arrival")
+                assert calls == [43, 40] and status().core.owner == 55, calls
+        elif case == "refill":
+            await choose("control", "自动")
+            await choose("humidifier_control", "仅记录")
+            await settle()
+            assert not calls and not notices, (calls, notices)
+            hass.states.async_set(W, "cloudy", WARM)
+            await choose("humidifier_control", "自动")
+            await settle()
+            state = hass.states.get(status().entity_id)
+            if localized:
+                assert state.state == "refill" and state.attributes["water_status"] == "low"
+                assert state.attributes["water_level"] == 20
+            else:
+                assert state.state.startswith("请补水"), state
+            assert len(notices) == 1, notices
+            action, data = notices[0]
+            assert action == "added" and data["notification_id"] and data["message"]
+            percent(WATER, "unavailable")
+            await settle()
+            await reload()
+            percent(WATER, 10)
+            await settle()
+            assert len(notices) == 1 and not calls, (notices, calls)
+            percent(WATER, 21)
+            await settle()
+            assert [action for action, _ in notices] == ["added", "removed"], notices
+            assert notices[-1][1]["notification_id"] == data["notification_id"]
+            if localized:
+                assert hass.states.get(status().entity_id).attributes["water_status"] == "normal"
+            percent(WATER, 0)
+            await settle()
+            assert [action for action, _ in notices] == ["added", "removed", "added"], notices
+            assert not calls, calls
+            await hass.config_entries.async_remove(entry.entry_id)
+            await hass.async_block_till_done()
+            assert [action for action, _ in notices] == ["added", "removed", "added", "removed"], notices
+            check_pushes()  # Selecting a local reminder never grants mobile consent.
+        elif case == "mobile_refill":
+            await loaded()
+            assert entry.data["refill_notify_id"] == phone.id
+            check_pushes()
+            await choose("control", "自动")
+            await choose("humidifier_control", "仅记录")
+            await choose("control", "暂停")
+            await choose("humidifier_control", "自动")
+            check_pushes()
+            await choose("control", "自动")
+            check_pushes(20)
+
+            async def water(minute, value):
+                offset[0] = minute * M
+                percent(WATER, value)
+                await hass.async_block_till_done()
+                # An unchanged percentage may not emit a state change. Exercise the timer path too.
+                await status()._push.async_check()
+                await hass.async_block_till_done()
+
+            await water(1, 0)
+            await water(8, 10)
+            await water(9, 0)
+            await water(17, "unavailable")
+            await water(18, 0)
+            await water(26, 0)
+            await reload()
+            await water(35, 0)
+            check_pushes(20)
+            await water(36, 0)
+            check_pushes(20, 0)
+            assert pushes[0]["title"] != pushes[1]["title"], pushes
+            await reload()
+            await water(37, 10)
+            await water(38, 0)
+            await water(49, 0)
+            await water(50, 21)
+            await water(51, 10)
+            check_pushes(20, 0)
+            await water(52, 80)
+            await water(54, 80)
+            await water(55, 10)
+            check_pushes(20, 0, 10)
+            await water(56, 0)
+            # Some devices keep the old water reading while the unit itself is offline.
+            hass.states.async_set(H, "unavailable", HUMIDIFIER)
+            await water(67, 0)
+            check_pushes(20, 0, 10)
+            device()
+            await water(68, 0)
+            await water(76, 0)
+            check_pushes(20, 0, 10)
+            await water(78, 0)
+            check_pushes(20, 0, 10, 0)
+            assert not notices and not calls, (notices, calls)
+            from custom_components.bedroom_heat.refill import store_key
+
+            history = Store(hass, 1, store_key(entry))
+            assert (await history.async_load())["stage"] == "zero"
+            await hass.config_entries.async_remove(entry.entry_id)
+            await hass.async_block_till_done()
+            assert await history.async_load() is None
         else:
             raise ValueError(case)
     finally:
         await hass.async_stop()
+        loop.set_exception_handler(previous_handler)
+    assert not errors, errors
     print(f"PASS humidifier {case} ({'localized' if localized else 'legacy'})", flush=True)
 
 

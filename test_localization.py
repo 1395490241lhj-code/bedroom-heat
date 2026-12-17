@@ -14,6 +14,30 @@ def bundle(language):
 
 
 class EntityStringsTests(unittest.TestCase):
+    def test_optional_away_humidity_controls_and_status_labels(self):
+        for language in ("en", "zh-Hans"):
+            data = bundle(language)
+            for step in ("user", "reconfigure"):
+                form = data["config"]["step"][step]
+                for key in ("bedroom_humidity_sensor", "away_humidity_floor", "water_level_sensor",
+                            "refill_notification", "refill_notify"):
+                    self.assertTrue(form["data"][key])
+                    self.assertTrue(form["data_description"][key])
+                self.assertNotEqual(form["data"]["refill_notification"], form["data"]["refill_notify"])
+                for threshold in ("20%", "0%", "10"):
+                    self.assertIn(threshold, form["data_description"]["refill_notify"])
+            self.assertTrue(data["config"]["error"]["invalid_refill_phone"])
+            self.assertTrue(data["config"]["error"]["refill_phone_changed"])
+            humidity = data["entity"]["sensor"]["humidifier_status"]
+            self.assertTrue(humidity["state"]["refill"])
+            attrs = humidity["state_attributes"]
+            for key in ("bedroom_humidity", "away_humidity_floor", "water_level"):
+                self.assertTrue(attrs[key]["name"])
+            self.assertCountEqual(attrs["away_humidity"]["state"],
+                                  ("home", "outside_hours", "unknown", "stale", "waiting", "saving",
+                                   "near_floor", "limited"))
+            self.assertCountEqual(attrs["water_status"]["state"], ("normal", "low", "unknown"))
+
     def test_every_status_and_attribute_has_a_label_in_both_languages(self):
         from custom_components.bedroom_heat import presentation as ui
 

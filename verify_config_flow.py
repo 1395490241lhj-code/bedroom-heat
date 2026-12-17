@@ -677,10 +677,94 @@ async def exercise(case):
             hass.states.async_set("humidifier.fixture", "on", HUMIDIFIER)
             hass.states.async_set("weather.fixture", "cloudy", {"temperature": -10.0, "temperature_unit": "°C"})
             choice = SETTINGS | {"weather": "weather.fixture", "humidifier": "humidifier.fixture"}
-            result = await submit(await start(), choice)
+            rh, water = "sensor.bedroom_rh", "sensor.tank"
+            percent = {"unit_of_measurement": "%"}
+            hass.states.async_set(rh, "47.5", percent | {"device_class": "humidity"})
+            hass.states.async_set(water, "0", percent)  # Zero is valid and some tanks have no device class.
+            hass.states.async_set("sensor.battery", "90", percent | {"device_class": "battery"})
+            hass.states.async_set("sensor.restored", "52", percent | {"restored": True})
+            hass.states.async_set("sensor.invalid", "nan", percent)
+            hass.states.async_set("sensor.high", "101", percent)
+            inputs = {"bedroom_humidity_sensor": rh, "water_level_sensor": water}
+            registry = entity_registry.async_get(hass)
+            hass.services.async_register("notify", "send_message", command)
+
+            def phone(name, uid, platform="mobile_app", state="unknown", **attrs):
+                item = registry.async_get_or_create("notify", platform, uid, suggested_object_id=name)
+                hass.states.async_set(item.entity_id, state, attrs)
+                return item
+
+            mobile = phone("fixture_phone", "first")
+            recipient = {"refill_notify": mobile.entity_id}
+            group = phone("fixture_group", "fixture_group", platform="group")
+            offline = phone("offline", "offline", state="unavailable")
+            restored = phone("restored", "restored", restored=True)
+            disabled = phone("disabled", "disabled")
+            registry.async_update_entity(disabled.entity_id, disabled_by=entity_registry.RegistryEntryDisabler.USER)
+            hass.states.async_set("notify.unregistered", "unknown")
+            form = await start()
+            from custom_components.bedroom_heat.config import vol
+
+            assert "refill_notify" not in form["data_schema"](choice | inputs)
+            phone_selector = next(v for k, v in form["data_schema"].schema.items() if str(k) == "refill_notify")
+            assert not phone_selector.config["multiple"]
+            filters = phone_selector.config["filter"]
+            assert len(filters) == 1 and filters[0]["integration"] == "mobile_app"
+            assert filters[0]["domain"] in ("notify", ["notify"])
+            for bad in ({"away_humidity_floor": True}, {"away_humidity_floor": 0},
+                        {"away_humidity_floor": 95}, {"refill_notification": "false"},
+                        {"refill_notify": [mobile.entity_id]}, {"refill_notify_id": mobile.id}):
+                with TestCase().assertRaises(vol.Invalid):
+                    form["data_schema"](choice | inputs | bad)
+            for invalid in (group.entity_id, offline.entity_id, restored.entity_id, disabled.entity_id,
+                            "notify.unregistered", "notify.missing", "notify.notify", "sensor.bedroom"):
+                form = await submit(form, choice | inputs | {"refill_notify": invalid})
+                assert form["errors"].get("refill_notify") == "invalid_refill_phone", form.get("errors")
+                assert not entries.async_entries(DOMAIN) and not calls
+            for change, field, error in (
+                (SETTINGS | inputs, "bedroom_humidity_sensor", "needs_humidifier"),
+                (choice | {"refill_notification": True}, "refill_notification", "needs_water_level"),
+                (choice | recipient, "refill_notify", "needs_water_level"),
+                (choice | {"water_level_sensor": rh}, "water_level_sensor", "water_percent"),
+                (choice | {"water_level_sensor": "sensor.high"}, "water_level_sensor", "water_percent"),
+                (choice | {"water_level_sensor": "sensor.battery"}, "water_level_sensor", "water_percent"),
+                (choice | {"bedroom_humidity_sensor": "sensor.battery"}, "bedroom_humidity_sensor", "humidity_percent"),
+                (choice | {"bedroom_humidity_sensor": "sensor.restored"}, "bedroom_humidity_sensor", "unavailable"),
+                (choice | {"bedroom_humidity_sensor": "sensor.invalid"}, "bedroom_humidity_sensor", "humidity_percent"),
+                (choice | {"bedroom_humidity_sensor": "sensor.bedroom"}, "bedroom_humidity_sensor", "humidity_percent"),
+                (choice | inputs | {"water_level_sensor": rh}, "water_level_sensor", "duplicate_humidity"),
+                (choice | inputs | {"away_humidity_floor": 40.25}, "away_humidity_floor", "invalid_humidity_floor"),
+            ):
+                form = await submit(form, change)
+                assert form["errors"].get(field) == error, form.get("errors")
+                assert not entries.async_entries(DOMAIN) and not calls
+            # The extra thermostat confirmation must not silently accept a different phone.
+            hass.states.async_set("climate.other", "heat", {
+                "min_temp": 7, "max_temp": 30, "target_temp_step": 1, "current_temperature": 23.1,
+                "supported_features": 1, "temperature": 24})
+            form = await submit(form, choice | inputs | recipient | {"thermostat": "climate.other"})
+            assert form["step_id"] == "targets", form.get("errors")
+            hass.states.async_remove(mobile.entity_id)
+            registry.async_remove(mobile.entity_id)
+            replacement = phone("fixture_phone", "second")
+            assert replacement.entity_id == mobile.entity_id and replacement.id != mobile.id
+            form = await submit(form, {"home": 24, "away": 22})
+            assert form["errors"].get("refill_notify") == "refill_phone_changed", form.get("errors")
+            assert not entries.async_entries(DOMAIN) and not calls
+            result = await submit(form, choice | inputs)
             assert result["type"] == "create_entry", result.get("errors")
             entry = result["result"]
             status = await loaded(entry)
+            assert entry.data["away_humidity_floor"] == 40 and entry.data["refill_notification"] is False
+            assert not {"refill_notify", "refill_notify_id"}.intersection(entry.data)
+            ctx = {"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+            changes = choice | inputs | recipient | {"away_humidity_floor": 45.0, "refill_notification": True}
+            done = await submit(await flow.async_init(DOMAIN, context=ctx), changes)
+            assert done["reason"] == "reconfigure_successful", done
+            status = await loaded(entry)
+            assert type(entry.data["away_humidity_floor"]) is int and entry.data["away_humidity_floor"] == 45
+            assert entry.data["refill_notification"] is True
+            assert entry.data["refill_notify_id"] == replacement.id and not calls
             runtime = entry.runtime_data
             assert set(runtime.controls) == {"control", "ai", "departure", "arrival", "return"}
             assert set(runtime.humidifier) == {"humidifier_control", "window_type", "cap_correction"}
@@ -700,10 +784,31 @@ async def exercise(case):
             # Other settings can change while the same humidifier is offline.
             assert hass.states.is_state(status._mode, "暂停")
             hass.states.async_set("humidifier.fixture", "unavailable")
-            ctx = {"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+            hass.states.async_set(rh, "unavailable")
+            hass.states.async_set(water, "unavailable")
+            hass.states.async_set(replacement.entity_id, "unavailable")
+            done = await submit(await flow.async_init(DOMAIN, context=ctx), changes | {"preheat_cap": 25})
+            assert done["reason"] == "reconfigure_successful", done
+            await loaded(entry)
+            assert entry.data["refill_notify_id"] == replacement.id and not calls
+            hass.states.async_remove(replacement.entity_id)
+            registry.async_remove(replacement.entity_id)
+            third = phone("fixture_phone", "third")
+            assert third.entity_id == replacement.entity_id and third.id != replacement.id
+            form = await submit(await flow.async_init(DOMAIN, context=ctx), changes)
+            assert form["errors"].get("refill_notify") == "refill_phone_changed", form.get("errors")
+            assert entry.data["refill_notify_id"] == replacement.id and not calls
+            # Clearing just one optional sensor removes its dependent settings.
+            done = await submit(form, choice | {"water_level_sensor": water, "refill_notification": True})
+            assert done["reason"] == "reconfigure_successful", done
+            await loaded(entry)
+            assert "bedroom_humidity_sensor" not in entry.data and "away_humidity_floor" not in entry.data
+            assert entry.data["water_level_sensor"] == water and entry.data["refill_notification"] is True
+            assert not {"refill_notify", "refill_notify_id"}.intersection(entry.data) and not calls
             done = await submit(await flow.async_init(DOMAIN, context=ctx), choice)
             assert done["type"] == "abort" and done["reason"] == "reconfigure_successful", done
             await loaded(entry)
+            assert "water_level_sensor" not in entry.data and "refill_notification" not in entry.data
             # Removing the humidifier forgets only its operating mode.
             done = await submit(await flow.async_init(DOMAIN, context=ctx), SETTINGS | {"weather": "weather.fixture"})
             assert done["reason"] == "reconfigure_successful", done

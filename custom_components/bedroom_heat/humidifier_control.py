@@ -1,4 +1,4 @@
-"""Lower the humidifier target in cold weather. Never touches the heating controller."""
+"""Apply the weather cap and optional away setback through one humidifier writer."""
 import asyncio
 from datetime import timedelta
 import logging
@@ -7,6 +7,7 @@ import time
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.core import callback
+from homeassistant.helpers import entity_registry
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.start import async_at_started
@@ -14,8 +15,10 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .humidifier_core import HumidifierCore, Reading
-from .humidity_policy import COMFORT_FLOOR, WINDOW_TYPES, capped_target, correction, next_cap
+from .humidity_policy import (COMFORT_FLOOR, WINDOW_TYPES, away_target, capped_target,
+                              correction, next_cap, percent_reading)
 from .presentation import HUMIDITY_OPTIONS
+from .refill import LOW_LEVEL, RefillPush, store_key
 from .settings import CHOICES, DOMAIN, HUMIDIFIER_MODES, saved_choice
 
 _LOGGER = logging.getLogger(__name__)
@@ -32,7 +35,19 @@ LABELS = {"unavailable": "加湿器离线", "no_owner": "等待加湿器读数",
           "device_wait": "加湿器回到自动模式未满 30 分钟", "hold": "主人刚改过目标，暂不调整",
           "waiting_echo": "等待加湿器确认", "retry": "重新发送", "gave_up": "加湿器没有接受新目标",
           "steady": "无需调整", "spacing": "距上次调整不满 10 分钟", "lower": "压低目标", "restore": "恢复主人的目标"}
-TRIGGERS = ("target", "cap", "owner", "reason", "notes", "would_send", "mode", "heating")
+TRIGGERS = ("target", "cap", "owner", "reason", "notes", "would_send", "mode", "heating",
+            "away_humidity", "water_status")
+AWAY_LABELS = {"unknown": "没有当天有效的离家信号", "home": "有人在家", "outside_hours": "非白天时段",
+               "stale": "卧室湿度无效或过期", "waiting": "等待湿度回升", "saving": "离家节水",
+               "near_floor": "接近实测下限", "limited": "受冷天上限、原目标或设备范围限制"}
+WATER_LABELS = {"low": "请补水", "normal": "正常", "unknown": "水位未知"}
+REFILL_ID = "bedroom_heat_refill"
+
+
+def _water_status(level):
+    if level is None:
+        return "unknown"
+    return "low" if level <= LOW_LEVEL else "normal"
 
 
 def _whole(value, default=None):
@@ -62,6 +77,9 @@ class HumidifierStatus(SensorEntity):
             self._attr_name = "加湿器调节状态"
         self._humidifier = entry.data["humidifier"]
         self._weather = entry.data.get("weather")
+        self._room = entry.data.get("bedroom_humidity_sensor")
+        self._water = entry.data.get("water_level_sensor")
+        self._floor = entry.data.get("away_humidity_floor", 40)
         self._mode_entity = mode_entity  # The 温控模式 entity ID.
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Bedroom Heat")
         self._attr_native_value = "off" if self._localized else "关闭"
@@ -69,6 +87,7 @@ class HumidifierStatus(SensorEntity):
         self._lock = asyncio.Lock()
         self._ready = False
         self._task = None
+        self._push = None
         self._store = None
         self._saved_at = -inf
         self.core = None
@@ -78,27 +97,53 @@ class HumidifierStatus(SensorEntity):
     def _now():
         return dt_util.utcnow().timestamp()
 
+    @staticmethod
+    def _local(stamp):
+        return dt_util.as_local(dt_util.utc_from_timestamp(stamp))
+
     async def async_added_to_hass(self):
         self._store = Store(self.hass, 1, STORE_KEY)
         saved = await self._store.async_load()
         saved = saved if isinstance(saved, dict) else {}
         self.core = HumidifierCore(self._humidifier, saved.get("state"))
         self.log = saved["log"][-MAX_LOG:] if isinstance(saved.get("log"), list) else []
-        watched = [self._humidifier, self._mode_entity, *([self._weather] if self._weather else [])]
-        self.async_on_remove(async_track_state_change_event(self.hass, watched, self._schedule))
-        self.async_on_remove(async_track_time_interval(self.hass, self._schedule, timedelta(minutes=1)))
+        if self._water and self._entry.data.get("refill_notify") and self._entry.data.get("refill_notify_id"):
+            push = RefillPush(self.hass, self._entry, entity_registry.async_get(self.hass),
+                              Store(self.hass, 1, store_key(self._entry)), self._push_sample)
+            try:
+                await push.async_load()
+            except Exception:
+                _LOGGER.warning("Mobile refill history unavailable, disabling pushes until reload")
+            else:
+                self._push = push
+        watched = [self._humidifier, self._mode_entity]
+        watched.extend(k for k in (self._weather, self._room, self._water) if k)
+        if self._room or self._water:
+            watched.extend(e.entity_id for e in self._entry.runtime_data.humidifier.values() if e.entity_id)
+        self.async_on_remove(async_track_state_change_event(self.hass, watched, self.schedule))
+        self.async_on_remove(async_track_time_interval(self.hass, self.schedule, timedelta(minutes=1)))
         self.async_on_remove(async_at_started(self.hass, self._start))
 
     @callback
     def _start(self, _hass):
         if self.core is not None:
             self._ready = True
-            self._schedule()
+            self.schedule()
 
     @callback
-    def _schedule(self, *_):
+    def schedule(self, *_):
         if self._ready:
             self.hass.async_create_task(self.evaluate(), eager_start=False)
+            if self._push:
+                self._push.schedule()
+
+    def _push_sample(self):
+        now = self._now()
+        unit = self.hass.states.get(self._humidifier)
+        if (not self._ready or self._settings()[0] != "自动" or self._heating() != "自动"
+                or not unit or unit.state not in ("on", "off") or unit.attributes.get("restored")):
+            return now, None
+        return now, self._percent(self._water, now, water=True)
 
     async def async_will_remove_from_hass(self):
         # Never wait for the lock: a command can take CALL_TIMEOUT. It was saved before it was sent.
@@ -107,7 +152,13 @@ class HumidifierStatus(SensorEntity):
         if task and not task.done() and task is not asyncio.current_task():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        if self._push:
+            await self._push.async_stop()
         if self.core is not None:
+            if self._notified and (self._entry.data.get("humidifier") != self._humidifier
+                                   or self._entry.data.get("water_level_sensor") != self._water
+                                   or not self._entry.data.get("refill_notification")):
+                await self._notification("dismiss", None)
             await self._save()
         await super().async_will_remove_from_hass()
 
@@ -125,17 +176,72 @@ class HumidifierStatus(SensorEntity):
 
     def _reading(self):
         state = self.hass.states.get(self._humidifier)
-        if state is None or state.state in ("unknown", "unavailable") or state.attributes.get("restored"):
+        if (state is None or state.state in ("unknown", "unavailable") or state.attributes.get("restored")
+                or self._room and not 0 <= self._now() - state.last_reported.timestamp() <= 1800):
             return Reading(False)
         attrs = state.attributes
         mode = attrs.get("mode")
-        if not attrs.get("available_modes"):
+        if not attrs.get("available_modes") and not mode:
             mode = "auto"  # A device without modes behaves as if always automatic.
         else:
             mode = mode.lower() if isinstance(mode, str) and mode else None
         return Reading(True, state.state == "on", mode, _whole(attrs.get("humidity")),
                        attrs.get("current_humidity"), _whole(attrs.get("min_humidity"), 0),
                        _whole(attrs.get("max_humidity"), 100))
+
+    def _percent(self, entity_id, now, *, water=False):
+        state = self.hass.states.get(entity_id) if entity_id else None
+        if (not state or state.attributes.get("restored")
+                or not 0 <= now - state.last_reported.timestamp() <= (10800 if water else 600)):
+            return None
+        return percent_reading(state.state, state.attributes.get("unit_of_measurement"),
+                               state.attributes.get("device_class"), water=water)
+
+    def _target(self, reading, cap, now, presence):
+        owner = self.core.owner
+        normal = None if owner is None else capped_target(owner, cap, reading.low, reading.high)
+        if not self._room:
+            return normal, None, None
+        state, stamp = presence
+        local = self._local(now)
+        today = (0 <= now - stamp < 86400 and self._local(stamp).date() == local.date())
+        room = self._percent(self._room, now)
+        active = self.core.away is not None and self.core.away == reading.target
+        target, reason = away_target(normal, reading.low, self._floor, room, state, today, local.hour, active)
+        return target, reason, room
+
+    @property
+    def _notified(self):
+        # HA's notification list survives a config reload, but not a full restart.
+        return self.hass.data.get(REFILL_ID)
+
+    async def _refill(self, status, writable):
+        """One local notification per low-water episode, including across reloads."""
+        binding = [self._entry.entry_id, self._humidifier, self._water]
+        enabled = self._water and self._entry.data.get("refill_notification") is True
+        if self._notified and (not enabled or self._notified != binding or status == "normal"):
+            await self._notification("dismiss", None)
+        if enabled and writable and status == "low" and not self._notified:
+            await self._notification("create", binding)
+
+    async def _notification(self, action, binding):
+        if not self.hass.services.has_service("persistent_notification", action):
+            return
+        data = {"notification_id": REFILL_ID}
+        if action == "create":
+            if self.hass.config.language.startswith("zh"):
+                data.update(title="请给加湿器补水", message="加湿器水位已降至 20% 或以下。请检查水箱并补水。")
+            else:
+                data.update(title="Refill the humidifier", message="The tank is at 20% or less. Check and refill it.")
+        try:
+            await self.hass.services.async_call("persistent_notification", action, data, blocking=True)
+        except Exception:
+            _LOGGER.warning("Could not %s the humidifier refill notification", action)
+            return
+        if binding is None:
+            self.hass.data.pop(REFILL_ID, None)
+        else:
+            self.hass.data[REFILL_ID] = binding
 
     def _outside(self):
         state = self.hass.states.get(self._weather) if self._weather else None
@@ -169,12 +275,17 @@ class HumidifierStatus(SensorEntity):
             if self.core.monitoring:
                 self.core.stop()
                 await self._save()
+            if self._notified:
+                await self._notification("dismiss", None)
             self._attr_native_value = "off" if self._localized else "关闭"
             self._attr_extra_state_attributes = (
                 {"window_type": CHOICES["window_type"][window], "correction": offset} if self._localized
                 else {"窗户类型": window, "修正_%": offset, "提示": []})
             self.async_write_ha_state()
             return
+        presence = self._entry.runtime_data.status.humidity_presence() if self._room else None
+        if self._room and presence is None:
+            return  # Heating will reschedule us after draining the occupancy signals.
         before = self.core.to_dict()
         reading = self._reading()
         started = not self.core.monitoring
@@ -184,7 +295,8 @@ class HumidifierStatus(SensorEntity):
         outside, reported = self._outside()
         self.core.cap, cap, cap_reason = next_cap(self.core.cap, outside, reported, now, window, offset)
         owner = self.core.owner
-        target = None if owner is None else capped_target(owner, cap, reading.low, reading.high)
+        target, away, room = self._target(reading, cap, now, presence)
+        water = self._percent(self._water, now, water=True)
         heating = self._heating()
         writable = setting == "自动" and heating == "自动"
         decision = self.core.decide(reading, target, now, writable=writable)
@@ -200,6 +312,8 @@ class HumidifierStatus(SensorEntity):
             "mode": setting, "heating": heating,
             "device_on": reading.on, "device_mode": reading.mode, "device_target": reading.target,
             "current": reading.current,
+            "bedroom_humidity": room, "away_humidity": away,
+            "water_level": water, "water_status": _water_status(water) if self._water else None,
             "owner": owner, "target": target, "reason": decision.reason, "holding": self.core.holding(now),
             "would_send": decision.would_send, "notes": notes,
             "sent": None, "call_s": None, "result": None,
@@ -215,16 +329,30 @@ class HumidifierStatus(SensorEntity):
         elif self.core.to_dict() != before and now - self._saved_at >= SAVE_EVERY_S:
             await self._save()  # Only the cap's timestamp moved: a save every 10 minutes is enough.
         self._show(decision, row, cap, cap_reason, outside, window, offset, notes, writable)
+        if self._water or self._notified:
+            # Service calls and disk writes may have taken long enough for a refill or pause.
+            current = self._percent(self._water, self._now(), water=True)
+            await self._refill(_water_status(current), self._settings()[0] == "自动" and self._heating() == "自动")
 
     async def _send(self, decision, reading, row, now):
         value = decision.send
-        self.core.sending(value, now, retry=decision.retry)
-        await self._save()  # An echo after a restart must still look like ours.
+        self.core.sending(value, now, retry=decision.retry, away=row["away_humidity"] == "saving")
+        try:
+            await self._save()  # An echo after a restart must still look like ours.
+        except BaseException:
+            # Unload writes another snapshot. Never claim a command that did not leave HA.
+            self.core.cancel_sending()
+            raise
         row["sent"] = value
-        setting, _, _ = self._settings()
+        setting, window, offset = self._settings()
         fresh = self._reading()
-        if (setting != "自动" or self._heating() != "自动" or not fresh.valid_target or not fresh.on
-                or fresh.mode != "auto" or fresh.target != reading.target or not fresh.low <= value <= fresh.high):
+        after = self._now()
+        _, cap, _ = next_cap(self.core.cap, *self._outside(), after, window, offset)
+        presence = self._entry.runtime_data.status.humidity_presence() if self._room else None
+        if (not self._ready or setting != "自动" or self._heating() != "自动" or not fresh.valid_target
+                or not fresh.on or fresh.mode != "auto" or fresh.target != reading.target
+                or not fresh.low <= value <= fresh.high or (self._room and presence is None)
+                or self._target(fresh, cap, after, presence)[:2] != (value, row["away_humidity"])):
             self.core.cancel_sending()
             await self._save()
             row["result"] = "cancelled"
@@ -259,6 +387,15 @@ class HumidifierStatus(SensorEntity):
                 "hold_until": until, "writable": writable, "proposed_target": value,
                 **{warnings[name]: "active" for name in notes},
             }
+            if self._room:
+                self._attr_extra_state_attributes.update(
+                    bedroom_humidity=row["bedroom_humidity"], away_humidity_floor=self._floor,
+                    away_humidity=row["away_humidity"])
+            if self._water:
+                self._attr_extra_state_attributes.update(
+                    water_level=row["water_level"], water_status=row["water_status"])
+                if row["water_status"] == "low":
+                    self._attr_native_value = "refill"
             self.async_write_ha_state()
             return
         label = LABELS.get(decision.reason, decision.reason)
@@ -280,4 +417,14 @@ class HumidifierStatus(SensorEntity):
             "可以调整": writable,
             "提示": [NOTES[name] for name in notes],
         }
+        if self._room:
+            self._attr_extra_state_attributes.update({
+                "卧室湿度_%": row["bedroom_humidity"], "实测下限_%": self._floor,
+                "离家节水": AWAY_LABELS[row["away_humidity"]]})
+        if self._water:
+            self._attr_extra_state_attributes.update({
+                "水位_%": row["water_level"], "水位状态": WATER_LABELS[row["water_status"]]})
+            if row["water_status"] == "low":
+                self._attr_native_value = "请补水 · " + label
+                self._attr_extra_state_attributes["提示"].append("水位低，请补水")
         self.async_write_ha_state()

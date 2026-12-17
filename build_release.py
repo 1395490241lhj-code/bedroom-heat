@@ -13,7 +13,7 @@ FILES = (
     "__init__.py", "boost.py", "button.py", "cold_policy.py", "config.py", "config_flow.py",
     "controls.py", "datetime.py", "humidifier_control.py", "humidifier_core.py", "humidity_policy.py",
     "learning.py", "night.py", "number.py", "observations.py", "policy.py", "preferences.py", "presence.py", "presentation.py",
-    "records.py", "select.py", "sensor.py", "settings.py", "thermostat.py", "manifest.json", "strings.json",
+    "records.py", "refill.py", "select.py", "sensor.py", "settings.py", "thermostat.py", "manifest.json", "strings.json",
     "translations/en.json", "translations/zh-Hans.json", "brand/icon.png", "brand/icon@2x.png",
 )
 ASSET = "bedroom_heat.zip"
@@ -75,7 +75,8 @@ def check_metadata(files):
         config = translations["config"]
         for step in ("user", "reconfigure"):
             keys = {"thermostat", "bedroom_sensor", "living_sensor", "weather", "erv_switch", "humidifier",
-                    "preheat_cap", "localized_entities"}
+                    "bedroom_humidity_sensor", "away_humidity_floor", "water_level_sensor", "refill_notification",
+                    "refill_notify", "preheat_cap", "localized_entities"}
             if step == "user":
                 keys.add("reuse_helpers")
             if set(config["step"][step]["data"]) != keys:

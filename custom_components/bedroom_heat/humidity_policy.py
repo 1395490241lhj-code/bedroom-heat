@@ -1,4 +1,4 @@
-"""Pure cold-weather humidity cap. Temperatures are degrees Celsius, humidity is % RH."""
+"""Cold-weather cap and optional daytime setback. Temperatures are °C, humidity is % RH."""
 from dataclasses import dataclass, field
 from math import exp, floor, inf
 
@@ -80,3 +80,35 @@ def capped_target(owner, cap, low, high):
     if not 0 <= low <= high <= 100 or not low <= owner <= 100:
         return None
     return min(max(min(owner, cap), low), high)
+
+
+def percent_reading(value, unit, device_class, *, water=False):
+    """Accept unclassified percentage sensors, but not another known measurement."""
+    if (unit != "%" or isinstance(value, bool)
+            or device_class not in (None, "water" if water else "humidity")):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if 0 <= number <= 100 else None
+
+
+def away_target(normal, minimum, floor, room, presence, today, hour, active):
+    """A setback may only lower the normal (already weather-limited) target."""
+    if presence == "home":
+        return normal, "home"
+    if presence != "away" or not today:
+        return normal, "unknown"
+    if not 8 <= hour < 17:
+        return normal, "outside_hours"
+    if room is None:
+        return normal, "stale"
+    guard = floor + 3
+    if normal is None or not minimum <= guard < normal:
+        return normal, "limited"
+    if room <= guard:
+        return normal, "near_floor"
+    if not active and room < floor + 6:
+        return normal, "waiting"
+    return guard, "saving"
