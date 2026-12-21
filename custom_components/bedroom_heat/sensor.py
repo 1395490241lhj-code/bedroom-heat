@@ -288,7 +288,9 @@ class HeatingStatus(SensorEntity):
         """Only use ordered occupancy, never the trip schedule or a pending button."""
         if not self.installed or not self._ready or any(signal for _, signal in self._control_events):
             return None
-        return self._presence.state, self._presence.last_signal
+        p = self._presence
+        # A duplicate departure refreshes last_signal but must not undo a manual takeover.
+        return p.state, p.last_signal, p.departed if p.state == "away" else None
 
     @staticmethod
     def _now():

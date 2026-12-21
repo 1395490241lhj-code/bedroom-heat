@@ -27,12 +27,12 @@ class HumidityFloorSelector(selector.NumberSelector):
         return super().__call__(data)
 
 
-class RefillSelector(selector.BooleanSelector):
-    """Require an explicit switch value. Coercing the string 'false' would enable alerts."""
+class ExplicitBooleanSelector(selector.BooleanSelector):
+    """Never coerce a string such as 'false' into permission to act."""
 
     def __call__(self, data):
         if not isinstance(data, bool):
-            raise vol.Invalid("Expected a notification switch")
+            raise vol.Invalid("Expected a boolean switch")
         return data
 
 
@@ -43,7 +43,8 @@ def fields(new, localized=True):
         schema[required(key)] = selector.EntitySelector({"filter": {"domain": domain}})
     schema[vol.Optional("away_humidity_floor", default=40)] = HumidityFloorSelector(
         {"min": 1, "max": 94, "step": 1, "unit_of_measurement": "%", "mode": "box"})
-    schema[vol.Optional("refill_notification", default=False)] = RefillSelector()
+    schema[vol.Optional("away_manual_mode", default=False)] = ExplicitBooleanSelector()
+    schema[vol.Optional("refill_notification", default=False)] = ExplicitBooleanSelector()
     schema[vol.Optional("refill_notify")] = selector.EntitySelector(
         {"filter": {"domain": "notify", "integration": "mobile_app"}})
     schema[vol.Required("preheat_cap", default=PREHEAT_CAP)] = selector.NumberSelector(
@@ -52,6 +53,28 @@ def fields(new, localized=True):
         schema[vol.Optional("reuse_helpers", default=False)] = selector.BooleanSelector()
     schema[vol.Required("localized_entities", default=localized)] = selector.BooleanSelector()
     return vol.Schema(schema)
+
+
+def bind_manual_mode(hass, data, previous):
+    """Bind the opt-in to both registrations, even across the extra setpoint step."""
+    pending_ids = data.pop("away_manual_ids", None)
+    if data.get("away_manual_mode") is not True:
+        return None
+    if "bedroom_humidity_sensor" not in data:
+        return "needs_bedroom_humidity"
+    if "humidifier" not in data:
+        return "needs_humidifier"
+    keys = ("humidifier", "bedroom_humidity_sensor")
+    registry = entity_registry.async_get(hass)
+    ids = [getattr(registry.async_get(data[key]), "id", None) for key in keys]
+    if pending_ids is not None and pending_ids != ids:
+        return "manual_mode_changed"
+    if previous and previous.get("away_manual_mode") and (
+            previous.get("away_manual_ids") != ids or any(previous.get(key) != data[key] for key in keys)):
+        # A suggested switch value is not permission to control a replacement.
+        return "manual_mode_changed"
+    data["away_manual_ids"] = ids
+    return None
 
 
 def bind_refill_phone(hass, data, previous):
@@ -126,6 +149,8 @@ def validate(hass, data, previous=None):
         floor = data.get("away_humidity_floor", 40)
         if type(floor) not in (int, float) or not 1 <= floor <= 94 or floor != int(floor):
             errors["away_humidity_floor"] = "invalid_humidity_floor"
+    if problem := bind_manual_mode(hass, data, previous):
+        errors["away_manual_mode"] = problem
     if data.get("refill_notification") and "water_level_sensor" not in data:
         errors["refill_notification"] = "needs_water_level"
     if problem := bind_refill_phone(hass, data, previous):
@@ -211,6 +236,7 @@ class BedroomHeatFlow(ConfigFlow, domain=DOMAIN):
                     data["away_humidity_floor"] = int(data.get("away_humidity_floor", 40))
                 else:
                     data.pop("away_humidity_floor", None)
+                    data.pop("away_manual_mode", None)
                 if "water_level_sensor" not in data:
                     data.pop("refill_notification", None)
                 prefs = Preferences.parse(options.get("preferences", {}), device_targets=True)

@@ -689,6 +689,15 @@ async def exercise(case):
             registry = entity_registry.async_get(hass)
             hass.services.async_register("notify", "send_message", command)
 
+            def register_room(uid):
+                hass.states.async_remove(rh)
+                if registry.async_get(rh):
+                    registry.async_remove(rh)
+                item = registry.async_get_or_create("sensor", "fixture", uid, suggested_object_id="bedroom_rh")
+                assert item.entity_id == rh
+                hass.states.async_set(rh, "47.5", percent | {"device_class": "humidity"})
+                return item
+
             def phone(name, uid, platform="mobile_app", state="unknown", **attrs):
                 item = registry.async_get_or_create("notify", platform, uid, suggested_object_id=name)
                 hass.states.async_set(item.entity_id, state, attrs)
@@ -706,6 +715,7 @@ async def exercise(case):
             from custom_components.bedroom_heat.config import vol
 
             assert "refill_notify" not in form["data_schema"](choice | inputs)
+            assert form["data_schema"](choice | inputs)["away_manual_mode"] is False
             phone_selector = next(v for k, v in form["data_schema"].schema.items() if str(k) == "refill_notify")
             assert not phone_selector.config["multiple"]
             filters = phone_selector.config["filter"]
@@ -713,6 +723,8 @@ async def exercise(case):
             assert filters[0]["domain"] in ("notify", ["notify"])
             for bad in ({"away_humidity_floor": True}, {"away_humidity_floor": 0},
                         {"away_humidity_floor": 95}, {"refill_notification": "false"},
+                        {"away_manual_mode": "false"}, {"away_manual_mode": 1},
+                        {"away_manual_ids": [None, None]},
                         {"refill_notify": [mobile.entity_id]}, {"refill_notify_id": mobile.id}):
                 with TestCase().assertRaises(vol.Invalid):
                     form["data_schema"](choice | inputs | bad)
@@ -723,6 +735,10 @@ async def exercise(case):
                 assert not entries.async_entries(DOMAIN) and not calls
             for change, field, error in (
                 (SETTINGS | inputs, "bedroom_humidity_sensor", "needs_humidifier"),
+                (choice | {"away_manual_mode": True}, "away_manual_mode", "needs_bedroom_humidity"),
+                (SETTINGS | inputs | {"away_manual_mode": True}, "bedroom_humidity_sensor", "needs_humidifier"),
+                (SETTINGS | inputs | {"humidifier": "humidifier.fixture", "away_manual_mode": True},
+                 "humidifier", "needs_weather"),
                 (choice | {"refill_notification": True}, "refill_notification", "needs_water_level"),
                 (choice | recipient, "refill_notify", "needs_water_level"),
                 (choice | {"water_level_sensor": rh}, "water_level_sensor", "water_percent"),
@@ -751,20 +767,53 @@ async def exercise(case):
             form = await submit(form, {"home": 24, "away": 22})
             assert form["errors"].get("refill_notify") == "refill_phone_changed", form.get("errors")
             assert not entries.async_entries(DOMAIN) and not calls
+            # A new registration under the same entity ID invalidates the first step's permission.
+            form = await submit(form, choice | inputs | {"away_manual_mode": True, "thermostat": "climate.other"})
+            assert form["step_id"] == "targets", form.get("errors")
+            room_item = register_room("first_room")
+            form = await submit(form, {"home": 24, "away": 22})
+            assert form["errors"].get("away_manual_mode") == "manual_mode_changed", form.get("errors")
+            assert not entries.async_entries(DOMAIN) and not calls
             result = await submit(form, choice | inputs)
             assert result["type"] == "create_entry", result.get("errors")
             entry = result["result"]
             status = await loaded(entry)
             assert entry.data["away_humidity_floor"] == 40 and entry.data["refill_notification"] is False
+            assert entry.data["away_manual_mode"] is False
+            assert "away_manual_ids" not in entry.data
             assert not {"refill_notify", "refill_notify_id"}.intersection(entry.data)
             ctx = {"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
-            changes = choice | inputs | recipient | {"away_humidity_floor": 45.0, "refill_notification": True}
+            changes = choice | inputs | recipient | {
+                "away_humidity_floor": 45.0, "away_manual_mode": True, "refill_notification": True}
             done = await submit(await flow.async_init(DOMAIN, context=ctx), changes)
             assert done["reason"] == "reconfigure_successful", done
             status = await loaded(entry)
             assert type(entry.data["away_humidity_floor"]) is int and entry.data["away_humidity_floor"] == 45
             assert entry.data["refill_notification"] is True
             assert entry.data["refill_notify_id"] == replacement.id and not calls
+            assert entry.data["away_manual_mode"] is True  # Can opt in while the device is automatic.
+            assert entry.data["away_manual_ids"] == [None, room_item.id]
+            hass.states.async_set("humidifier.other", "on", HUMIDIFIER)
+            hass.states.async_set("sensor.other_rh", "50", percent)
+            form = await flow.async_init(DOMAIN, context=ctx)
+            for swap in ({"humidifier": "humidifier.other"}, {"bedroom_humidity_sensor": "sensor.other_rh"}):
+                form = await submit(form, changes | swap)
+                assert form["errors"].get("away_manual_mode") == "manual_mode_changed", form.get("errors")
+                assert entry.data["humidifier"] == "humidifier.fixture" and entry.data["bedroom_humidity_sensor"] == rh
+                assert entry.data["away_manual_mode"] is True and not calls
+            new_room = register_room("second_room")
+            assert new_room.id != room_item.id
+            form = await submit(form, changes)
+            assert form["errors"].get("away_manual_mode") == "manual_mode_changed", form.get("errors")
+            assert entry.data["away_manual_ids"] == [None, room_item.id] and not calls
+            done = await submit(form, changes | {"away_manual_mode": False})
+            assert done["reason"] == "reconfigure_successful", done
+            await loaded(entry)
+            assert "away_manual_ids" not in entry.data
+            done = await submit(await flow.async_init(DOMAIN, context=ctx), changes)
+            assert done["reason"] == "reconfigure_successful", done
+            status = await loaded(entry)
+            assert entry.data["away_manual_ids"] == [None, new_room.id] and not calls
             runtime = entry.runtime_data
             assert set(runtime.controls) == {"control", "ai", "departure", "arrival", "return"}
             assert set(runtime.humidifier) == {"humidifier_control", "window_type", "cap_correction"}
@@ -790,6 +839,7 @@ async def exercise(case):
             done = await submit(await flow.async_init(DOMAIN, context=ctx), changes | {"preheat_cap": 25})
             assert done["reason"] == "reconfigure_successful", done
             await loaded(entry)
+            assert entry.data["away_manual_mode"] is True
             assert entry.data["refill_notify_id"] == replacement.id and not calls
             hass.states.async_remove(replacement.entity_id)
             registry.async_remove(replacement.entity_id)
@@ -803,6 +853,8 @@ async def exercise(case):
             assert done["reason"] == "reconfigure_successful", done
             await loaded(entry)
             assert "bedroom_humidity_sensor" not in entry.data and "away_humidity_floor" not in entry.data
+            assert "away_manual_mode" not in entry.data
+            assert "away_manual_ids" not in entry.data
             assert entry.data["water_level_sensor"] == water and entry.data["refill_notification"] is True
             assert not {"refill_notify", "refill_notify_id"}.intersection(entry.data) and not calls
             done = await submit(await flow.async_init(DOMAIN, context=ctx), choice)

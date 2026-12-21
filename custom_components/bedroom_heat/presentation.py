@@ -244,7 +244,7 @@ HEATING_OPTIONS = [*HEATING_STATES.values(), "other"]
 HUMIDITY_OPTIONS = [
     "off", "offline", "no_owner", "device_off_auto", "device_wait", "hold",
     "waiting_echo", "retry", "gave_up", "steady", "spacing", "lower",
-    "restore", "record_only", "refill",
+    "restore", "record_only", "refill", "switch_auto", "restore_mode", "manual_override", "mode_failed",
 ]
 
 _TEMPERATURE = re.compile(r"(?P<degrees>-?[0-9]{1,3}(?:[.][0-9]+)?)°C")

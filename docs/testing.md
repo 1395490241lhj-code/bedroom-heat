@@ -10,6 +10,8 @@ python3 -B -m unittest test_boost_review test_boost_thermostat test_learning tes
 
 这一步检查温度边界、持续偏热的证据、重新上报与过期、设备映射、手动接管、异步执行后的复核和回放。单独运行它无法确认 Home Assistant 是否能加载平台。
 
+启用离家临时切档时，`test_humidifier_core` 验证控制权、重启、迟到回读和超时。隔离 HA 的 `humidifier` 组用合成手动档设备验证离家、接近湿度下限、回家和 17:00 的调用顺序、冷天封顶、主动换档、关机和同名设备替换。`config` 组覆盖默认关闭、重配和授权绑定。
+
 ## 可复现安装包
 
 从仓库根目录执行以下命令。脚本只读取指定的集成文件，检查 Python、JSON、翻译、图标、清单和 ZIP 内容。ZIP 根目录直接包含 `manifest.json`。Marketplace 和 HACS 从所选版本的组件目录安装，ZIP 用于手动下载。两条路径应交付相同的文件。

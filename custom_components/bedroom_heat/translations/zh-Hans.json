@@ -14,6 +14,7 @@
           "bedroom_humidity_sensor": "离家节水用的卧室湿度",
           "water_level_sensor": "加湿器水位",
           "away_humidity_floor": "离家卧室湿度下限",
+          "away_manual_mode": "离家节水时允许临时切换到自动加湿",
           "refill_notification": "在 Home Assistant 中提醒补水",
           "refill_notify": "补水提醒接收手机",
           "preheat_cap": "回家预热设定上限",
@@ -28,6 +29,7 @@
           "bedroom_humidity_sensor": "可选。选择独立的湿度传感器（%）后，系统可在全家离开的当天 08:00 至 17:00 节水。请使用至少每 10 分钟上报一次的传感器。",
           "water_level_sensor": "可选。选择以百分比上报水箱余量的传感器。水位降至 20% 或以下时，加湿器调节状态会提示补水。",
           "away_humidity_floor": "仅在选择卧室湿度传感器后生效。例如下限为 40% 时，实测达到 46% 开始节水，降至 43% 时结束节水。仍受主人设定和冷天上限约束。",
+          "away_manual_mode": "需选择卧室湿度传感器。仅适用于能回读自动模式（auto）和手动档位（manual_1 至 manual_5）的加湿器。节水时可切换为自动，回家或到 17:00 后恢复原档。中途手动接管则不恢复。",
           "refill_notification": "选择水位传感器，且温控和加湿器调节均为「自动」时，在 Home Assistant 通知栏中提醒补水。手机推送单独设置。",
           "refill_notify": "可选。选择一个 Home Assistant 手机 App 通知实体和水位传感器。温控和加湿器调节均为「自动」时，水位降至 20% 或以下推送一次，连续显示 0% 满 10 分钟再推送一次。提醒可能通过云端发送。留空可关闭手机推送。",
           "preheat_cap": "只限制回家预热，不改变夜间和低温保护上限。",
@@ -50,6 +52,7 @@
           "bedroom_humidity_sensor": "离家节水用的卧室湿度",
           "water_level_sensor": "加湿器水位",
           "away_humidity_floor": "离家卧室湿度下限",
+          "away_manual_mode": "离家节水时允许临时切换到自动加湿",
           "refill_notification": "在 Home Assistant 中提醒补水",
           "refill_notify": "补水提醒接收手机",
           "preheat_cap": "回家预热设定上限",
@@ -63,6 +66,7 @@
           "bedroom_humidity_sensor": "可选。选择独立的湿度传感器（%）后，系统可在全家离开的当天 08:00 至 17:00 节水。请使用至少每 10 分钟上报一次的传感器。",
           "water_level_sensor": "可选。选择以百分比上报水箱余量的传感器。水位降至 20% 或以下时，加湿器调节状态会提示补水。",
           "away_humidity_floor": "仅在选择卧室湿度传感器后生效。例如下限为 40% 时，实测达到 46% 开始节水，降至 43% 时结束节水。仍受主人设定和冷天上限约束。",
+          "away_manual_mode": "需选择卧室湿度传感器。仅适用于能回读自动模式（auto）和手动档位（manual_1 至 manual_5）的加湿器。节水时可切换为自动，回家或到 17:00 后恢复原档。中途手动接管则不恢复。",
           "refill_notification": "选择水位传感器，且温控和加湿器调节均为「自动」时，在 Home Assistant 通知栏中提醒补水。手机推送单独设置。",
           "refill_notify": "可选。选择一个 Home Assistant 手机 App 通知实体和水位传感器。温控和加湿器调节均为「自动」时，水位降至 20% 或以下推送一次，连续显示 0% 满 10 分钟再推送一次。提醒可能通过云端发送。留空可关闭手机推送。",
           "preheat_cap": "只限制回家预热，不改变夜间和低温保护上限。",
@@ -96,6 +100,8 @@
       "invalid_targets": "请按设备步长选择温度。离家温度要低于回家温度，回家温度不能超过预热上限。",
       "needs_humidifier": "请先选择加湿器，再使用此传感器。",
       "needs_water_level": "请选择水位传感器，或关闭站内补水提醒并清空接收手机。",
+      "needs_bedroom_humidity": "请选择卧室湿度传感器，或关闭离家切换加湿模式。",
+      "manual_mode_changed": "更换加湿器或卧室湿度传感器时，请先关闭此项并保存。需要允许新设备切换模式时，再次进入「重新配置」开启此项。",
       "duplicate_humidity": "请为卧室湿度和加湿器水位选择不同的传感器。",
       "humidity_percent": "请选择读数为 0 至 100% 的卧室湿度传感器。",
       "water_percent": "请选择读数为 0 至 100% 的水位传感器。",
@@ -750,7 +756,11 @@
           "lower": "压低目标",
           "restore": "恢复主人的目标",
           "record_only": "仅记录建议目标",
-          "refill": "请补水"
+          "refill": "请补水",
+          "switch_auto": "离家切换自动加湿",
+          "restore_mode": "恢复原手动档",
+          "manual_override": "本次离家已让出控制",
+          "mode_failed": "加湿模式未获确认"
         },
         "state_attributes": {
           "cap": {
@@ -843,6 +853,12 @@
               "low": "请补水",
               "unknown": "水位未知"
             }
+          },
+          "original_mode": {
+            "name": "原手动档"
+          },
+          "proposed_mode": {
+            "name": "建议模式"
           }
         }
       }

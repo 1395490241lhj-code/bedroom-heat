@@ -75,7 +75,7 @@ def check_metadata(files):
         config = translations["config"]
         for step in ("user", "reconfigure"):
             keys = {"thermostat", "bedroom_sensor", "living_sensor", "weather", "erv_switch", "humidifier",
-                    "bedroom_humidity_sensor", "away_humidity_floor", "water_level_sensor", "refill_notification",
+                    "bedroom_humidity_sensor", "away_humidity_floor", "away_manual_mode", "water_level_sensor", "refill_notification",
                     "refill_notify", "preheat_cap", "localized_entities"}
             if step == "user":
                 keys.add("reuse_helpers")

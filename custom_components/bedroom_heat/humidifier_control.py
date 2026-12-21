@@ -5,6 +5,7 @@ import logging
 from math import inf
 import time
 
+from homeassistant.components.humidifier import HumidifierEntityFeature
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry
@@ -14,7 +15,7 @@ from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .humidifier_core import HumidifierCore, Reading
+from .humidifier_core import MANUAL_MODES, HumidifierCore, Reading
 from .humidity_policy import (COMFORT_FLOOR, WINDOW_TYPES, away_target, capped_target,
                               correction, next_cap, percent_reading)
 from .presentation import HUMIDITY_OPTIONS
@@ -25,6 +26,7 @@ _LOGGER = logging.getLogger(__name__)
 STORE_KEY = "bedroom_heat.humidifier"
 MAX_LOG = 1000
 CALL_TIMEOUT = 40  # seconds; the device wrapper itself waits up to 35 s for its echo
+MODE_TIMEOUT = 85  # Some adapters confirm the mode and the speed separately.
 SAVE_EVERY_S = 600  # While only the cap's timestamp moves, save at most this often.
 CAP_REASONS = {"fresh": "室外实测", "kept": "沿用上次实测", "fallback": "天气过久未更新，按 45% 封顶",
                "missing": "没有可用的室外温度，按 45% 封顶"}
@@ -34,9 +36,11 @@ NOTES = {"below_floor": "冷天上限低于 45%，室内会偏干。",
 LABELS = {"unavailable": "加湿器离线", "no_owner": "等待加湿器读数", "device_off_auto": "加湿器未开机或不在自动模式",
           "device_wait": "加湿器回到自动模式未满 30 分钟", "hold": "主人刚改过目标，暂不调整",
           "waiting_echo": "等待加湿器确认", "retry": "重新发送", "gave_up": "加湿器没有接受新目标",
-          "steady": "无需调整", "spacing": "距上次调整不满 10 分钟", "lower": "压低目标", "restore": "恢复主人的目标"}
+          "steady": "无需调整", "spacing": "距上次调整不满 10 分钟", "lower": "压低目标", "restore": "恢复主人的目标",
+          "switch_auto": "离家切换自动加湿", "restore_mode": "恢复原手动档",
+          "manual_override": "本次离家已让出控制", "mode_failed": "加湿模式未获确认"}
 TRIGGERS = ("target", "cap", "owner", "reason", "notes", "would_send", "mode", "heating",
-            "away_humidity", "water_status")
+            "away_humidity", "water_status", "original_mode", "proposed_mode")
 AWAY_LABELS = {"unknown": "没有当天有效的离家信号", "home": "有人在家", "outside_hours": "非白天时段",
                "stale": "卧室湿度无效或过期", "waiting": "等待湿度回升", "saving": "离家节水",
                "near_floor": "接近实测下限", "limited": "受冷天上限、原目标或设备范围限制"}
@@ -58,6 +62,23 @@ def _whole(value, default=None):
 
 def _choice(value, choices):
     return value if value in choices else choices[0]
+
+
+def _restorable_modes(attrs):
+    """Require explicit, reversible speeds and an exact, unrounded humidity target."""
+    features, options = attrs.get("supported_features"), attrs.get("available_modes")
+    if (not isinstance(features, int) or isinstance(features, bool)
+            or not features & HumidifierEntityFeature.MODES
+            or not isinstance(options, (list, tuple)) or "auto" not in options):
+        return ()
+    for key in ("humidity", "min_humidity", "max_humidity"):
+        value = attrs.get(key)
+        if type(value) not in (int, float) or not 0 <= value <= 100 or value != int(value):
+            return ()
+    mode, gear = attrs.get("mode"), attrs.get("manual_gear")
+    if mode != "auto" and (type(gear) is not int or mode != f"manual_{gear}"):
+        return ()
+    return tuple(item for item in MANUAL_MODES if item in options)
 
 
 class HumidifierStatus(SensorEntity):
@@ -105,7 +126,7 @@ class HumidifierStatus(SensorEntity):
         self._store = Store(self.hass, 1, STORE_KEY)
         saved = await self._store.async_load()
         saved = saved if isinstance(saved, dict) else {}
-        self.core = HumidifierCore(self._humidifier, saved.get("state"))
+        self.core = HumidifierCore(self._humidifier, saved.get("state"), mode_binding=self._mode_binding())
         self.log = saved["log"][-MAX_LOG:] if isinstance(saved.get("log"), list) else []
         if self._water and self._entry.data.get("refill_notify") and self._entry.data.get("refill_notify_id"):
             push = RefillPush(self.hass, self._entry, entity_registry.async_get(self.hass),
@@ -174,6 +195,13 @@ class HumidifierStatus(SensorEntity):
         return (_choice(options.get("humidifier_control"), HUMIDIFIER_MODES),
                 _choice(options.get("window_type"), WINDOW_TYPES), correction(options.get("cap_correction")))
 
+    def _mode_binding(self):
+        data = self._entry.data
+        if not self._room or data.get("away_manual_mode") is not True:
+            return None
+        return [self._entry.entry_id, data["humidifier"], data["bedroom_humidity_sensor"],
+                data.get("away_manual_ids")]
+
     def _reading(self):
         state = self.hass.states.get(self._humidifier)
         if (state is None or state.state in ("unknown", "unavailable") or state.attributes.get("restored")
@@ -181,13 +209,24 @@ class HumidifierStatus(SensorEntity):
             return Reading(False)
         attrs = state.attributes
         mode = attrs.get("mode")
-        if not attrs.get("available_modes") and not mode:
+        restorable = ()
+        if self.core.mode_binding:
+            registry = entity_registry.async_get(self.hass)
+            ids = [getattr(registry.async_get(key), "id", None) for key in (self._humidifier, self._room)]
+            if self.core.mode_binding != self._mode_binding() or ids != self._entry.data.get("away_manual_ids"):
+                return Reading(False)
+            if self.hass.services.has_service("humidifier", "set_mode"):
+                restorable = _restorable_modes(attrs)
+        if self.core.mode.original and mode in (None, "", "unknown", "unavailable"):
+            mode = None  # A partial report must not confirm or relinquish our switch.
+        elif not attrs.get("available_modes") and not mode:
             mode = "auto"  # A device without modes behaves as if always automatic.
         else:
             mode = mode.lower() if isinstance(mode, str) and mode else None
         return Reading(True, state.state == "on", mode, _whole(attrs.get("humidity")),
                        attrs.get("current_humidity"), _whole(attrs.get("min_humidity"), 0),
-                       _whole(attrs.get("max_humidity"), 100))
+                       _whole(attrs.get("max_humidity"), 100), restorable,
+                       state.last_updated.timestamp() if state.context.user_id else None)
 
     def _percent(self, entity_id, now, *, water=False):
         state = self.hass.states.get(entity_id) if entity_id else None
@@ -202,7 +241,7 @@ class HumidifierStatus(SensorEntity):
         normal = None if owner is None else capped_target(owner, cap, reading.low, reading.high)
         if not self._room:
             return normal, None, None
-        state, stamp = presence
+        state, stamp, _ = presence
         local = self._local(now)
         today = (0 <= now - stamp < 86400 and self._local(stamp).date() == local.date())
         room = self._percent(self._room, now)
@@ -299,7 +338,8 @@ class HumidifierStatus(SensorEntity):
         water = self._percent(self._water, now, water=True)
         heating = self._heating()
         writable = setting == "自动" and heating == "自动"
-        decision = self.core.decide(reading, target, now, writable=writable)
+        decision = self.core.decide(reading, target, now, writable=writable, away_reason=away,
+                                    departure=presence[2] if presence else None, owner_change=event == "owner")
         notes = [name for name, active in (
             ("below_floor", cap < COMFORT_FLOOR),
             ("blocked_above_cap", not writable and reading.target is not None and reading.target > cap),
@@ -316,12 +356,14 @@ class HumidifierStatus(SensorEntity):
             "water_level": water, "water_status": _water_status(water) if self._water else None,
             "owner": owner, "target": target, "reason": decision.reason, "holding": self.core.holding(now),
             "would_send": decision.would_send, "notes": notes,
+            "original_mode": self.core.mode.original, "proposed_mode": decision.mode,
             "sent": None, "call_s": None, "result": None,
         }
-        if decision.send is not None:
-            await self._send(decision, reading, row, now)
+        if writable and (decision.send is not None or decision.mode is not None):
+            await self._send(decision, reading, row, now, presence)
         last = self.log[-1] if self.log else {}
         if (started or event in ("owner", "late_echo") or row["sent"] is not None
+                or before.get("mode_control") != self.core.to_dict().get("mode_control")
                 or any(row[key] != last.get(key) for key in TRIGGERS)):
             self.log.append(row)
             del self.log[:-MAX_LOG]
@@ -334,9 +376,13 @@ class HumidifierStatus(SensorEntity):
             current = self._percent(self._water, self._now(), water=True)
             await self._refill(_water_status(current), self._settings()[0] == "自动" and self._heating() == "自动")
 
-    async def _send(self, decision, reading, row, now):
-        value = decision.send
-        self.core.sending(value, now, retry=decision.retry, away=row["away_humidity"] == "saving")
+    async def _send(self, decision, reading, row, now, prior_presence):
+        if decision.mode:
+            key, value = "mode", decision.mode
+            self.core.sending_mode(reading, value, now)
+        else:
+            key, value = "humidity", decision.send
+            self.core.sending(value, now, retry=decision.retry, away=row["away_humidity"] == "saving")
         try:
             await self._save()  # An echo after a restart must still look like ours.
         except BaseException:
@@ -350,25 +396,29 @@ class HumidifierStatus(SensorEntity):
         _, cap, _ = next_cap(self.core.cap, *self._outside(), after, window, offset)
         presence = self._entry.runtime_data.status.humidity_presence() if self._room else None
         if (not self._ready or setting != "自动" or self._heating() != "自动" or not fresh.valid_target
-                or not fresh.on or fresh.mode != "auto" or fresh.target != reading.target
-                or not fresh.low <= value <= fresh.high or (self._room and presence is None)
-                or self._target(fresh, cap, after, presence)[:2] != (value, row["away_humidity"])):
+                or not fresh.on or fresh.mode != reading.mode or fresh.target != reading.target
+                or fresh.restorable != reading.restorable or fresh.user_at != reading.user_at
+                or presence != prior_presence or not fresh.low <= row["target"] <= fresh.high
+                or self._target(fresh, cap, after, presence)[:2] != (row["target"], row["away_humidity"])):
             self.core.cancel_sending()
+            if decision.mode == "auto" and fresh.available and (
+                    not fresh.on or fresh.mode != reading.mode or fresh.user_at != reading.user_at):
+                self.core.relinquish(fresh, prior_presence[2])
             await self._save()
             row["result"] = "cancelled"
             return
         started = time.monotonic()
         try:
-            async with asyncio.timeout(CALL_TIMEOUT):
+            async with asyncio.timeout(MODE_TIMEOUT if decision.mode else CALL_TIMEOUT):
                 await self.hass.services.async_call(
-                    "humidifier", "set_humidity", {"entity_id": self._humidifier, "humidity": value}, blocking=True)
+                    "humidifier", "set_" + key, {"entity_id": self._humidifier, key: value}, blocking=True)
             row["result"] = "ok"
         except TimeoutError:
             row["result"] = "timeout"
-            _LOGGER.warning("Humidifier did not answer within %s s setting %s%%", CALL_TIMEOUT, value)
+            _LOGGER.warning("Humidifier timed out setting %s to %s", key, value)
         except Exception as err:  # noqa: BLE001 - success is judged only by the device read back.
             row["result"] = "error"
-            _LOGGER.warning("Humidifier rejected %s%%: %s", value, err)
+            _LOGGER.warning("Humidifier rejected %s %s: %s", key, value, err)
         row["call_s"] = round(time.monotonic() - started, 1)
 
     def _show(self, decision, row, cap, cap_reason, outside, window, offset, notes, writable):
@@ -378,7 +428,7 @@ class HumidifierStatus(SensorEntity):
             timespec="minutes")
         if self._localized:
             state = "offline" if decision.reason == "unavailable" else decision.reason
-            self._attr_native_value = "record_only" if decision.would_send is not None else state
+            self._attr_native_value = "record_only" if not writable and (value is not None or decision.mode) else state
             warnings = {"below_floor": "low_cap", "blocked_above_cap": "above_cap", "gave_up": "retry_limit"}
             self._attr_extra_state_attributes = {
                 "cap": cap, "cap_reason": cap_reason, "owner_target": row["owner"], "target": row["target"],
@@ -391,6 +441,9 @@ class HumidifierStatus(SensorEntity):
                 self._attr_extra_state_attributes.update(
                     bedroom_humidity=row["bedroom_humidity"], away_humidity_floor=self._floor,
                     away_humidity=row["away_humidity"])
+            if self.core.mode_binding:
+                self._attr_extra_state_attributes.update(
+                    original_mode=row["original_mode"], proposed_mode=decision.mode)
             if self._water:
                 self._attr_extra_state_attributes.update(
                     water_level=row["water_level"], water_status=row["water_status"])
@@ -399,7 +452,9 @@ class HumidifierStatus(SensorEntity):
             self.async_write_ha_state()
             return
         label = LABELS.get(decision.reason, decision.reason)
-        if decision.would_send is not None:
+        if decision.mode and not writable:
+            label = f"仅记录：{label}"
+        elif decision.would_send is not None:
             label = f"仅记录：会设为 {value}%"
         elif decision.send is not None:
             label = f"{label}：{value}%"
@@ -421,6 +476,8 @@ class HumidifierStatus(SensorEntity):
             self._attr_extra_state_attributes.update({
                 "卧室湿度_%": row["bedroom_humidity"], "实测下限_%": self._floor,
                 "离家节水": AWAY_LABELS[row["away_humidity"]]})
+        if self.core.mode_binding:
+            self._attr_extra_state_attributes.update({"原手动档": row["original_mode"], "建议模式": decision.mode})
         if self._water:
             self._attr_extra_state_attributes.update({
                 "水位_%": row["water_level"], "水位状态": WATER_LABELS[row["water_status"]]})

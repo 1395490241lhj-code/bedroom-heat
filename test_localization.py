@@ -19,7 +19,7 @@ class EntityStringsTests(unittest.TestCase):
             data = bundle(language)
             for step in ("user", "reconfigure"):
                 form = data["config"]["step"][step]
-                for key in ("bedroom_humidity_sensor", "away_humidity_floor", "water_level_sensor",
+                for key in ("bedroom_humidity_sensor", "away_humidity_floor", "away_manual_mode", "water_level_sensor",
                             "refill_notification", "refill_notify"):
                     self.assertTrue(form["data"][key])
                     self.assertTrue(form["data_description"][key])
@@ -31,7 +31,7 @@ class EntityStringsTests(unittest.TestCase):
             humidity = data["entity"]["sensor"]["humidifier_status"]
             self.assertTrue(humidity["state"]["refill"])
             attrs = humidity["state_attributes"]
-            for key in ("bedroom_humidity", "away_humidity_floor", "water_level"):
+            for key in ("bedroom_humidity", "away_humidity_floor", "water_level", "original_mode", "proposed_mode"):
                 self.assertTrue(attrs[key]["name"])
             self.assertCountEqual(attrs["away_humidity"]["state"],
                                   ("home", "outside_hours", "unknown", "stale", "waiting", "saving",

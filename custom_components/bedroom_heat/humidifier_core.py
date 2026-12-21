@@ -1,5 +1,5 @@
 """Pure humidifier ownership and retry rules. Times are epoch seconds, humidity is % RH."""
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from math import inf
 
 from .humidity_policy import Cap
@@ -11,6 +11,7 @@ SPACING_S = 10 * 60  # Minimum time between two new writes.
 RETRY_S = 120  # Wait this long for an echo before trying again.
 ATTEMPTS = 2  # Sends per value before giving up until the target changes.
 OWN_TTL_S = 15 * 60  # Values we sent stay ours this long after the last send.
+MANUAL_MODES = tuple(f"manual_{n}" for n in range(1, 6))
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,8 @@ class Reading:
     current: float | None = None
     low: int = 0
     high: int = 100
+    restorable: tuple[str, ...] = ()  # Confirmed capabilities, never an inferred "auto".
+    user_at: float | None = None
 
     @property
     def valid_target(self):
@@ -36,6 +39,7 @@ class Decision:
     retry: bool = False
     would_send: int | None = None  # What automatic control would write while only recording.
     gave_up: int | None = None  # Set once, when a value is abandoned.
+    mode: str | None = None  # Proposed instead of a target. Requires write permission too.
 
 
 def _int(value):
@@ -60,14 +64,34 @@ def _maybe(check, value):
     return None if value is None else check(value)
 
 
+@dataclass(frozen=True)
+class ModeControl:
+    """A temporary switch from one known manual speed. Never operate the power switch."""
+    original: str | None = None
+    pending: str | None = None
+    at: float = 0
+    attempts: int = 0
+    blocked_trip: float | None = None
+
+    def __post_init__(self):
+        if ((self.original is not None and self.original not in MANUAL_MODES)
+                or (self.pending is not None and (not self.original or self.pending not in ("auto", self.original)))
+                or not 0 <= _int(self.attempts) <= ATTEMPTS or bool(self.attempts) != bool(self.pending)
+                or _time(self.at) < 0 or (self.blocked_trip is not None and
+                                         (self.original or _time(self.blocked_trip) < 0))):
+            raise ValueError("Invalid saved humidifier mode")
+
+
 class HumidifierCore:
     """Who owns the humidifier target, what we sent, and when we may write again."""
 
-    def __init__(self, entity_id, saved=None):
+    def __init__(self, entity_id, saved=None, *, mode_binding=None):
         self.entity_id = entity_id
+        self.mode_binding = mode_binding
         self._snapshot = None
         self._reset()
-        if isinstance(saved, dict) and saved.get("version") == VERSION and saved.get("entity_id") == entity_id:
+        if (isinstance(saved, dict) and saved.get("version") == VERSION and saved.get("entity_id") == entity_id
+                and saved.get("mode_binding", mode_binding) == mode_binding):
             try:
                 self._load(saved)
             except (KeyError, TypeError, ValueError):
@@ -82,6 +106,7 @@ class HumidifierCore:
         self.away = None  # The exact target we requested for occupancy, not for the weather.
         self.left_auto = False
         self.cap = None
+        self.mode = ModeControl()
 
     def _load(self, saved):
         own = saved["own"]
@@ -112,6 +137,11 @@ class HumidifierCore:
         self.left_auto = _flag(saved["left_auto"])
         self.auto_since = _maybe(_time, saved["auto_since"])
         self.cap = cap
+        self.mode = ModeControl()
+        if self.mode_binding and saved.get("mode_binding") == self.mode_binding:
+            self.mode = ModeControl(**saved["mode_control"])
+            if self.mode.original and (self.owner is None or not 0 <= self.owner <= 100):
+                raise ValueError("Missing owner for saved mode")
 
     def to_dict(self):
         return {
@@ -129,6 +159,8 @@ class HumidifierCore:
             "hold_until": self.hold_until,
             "left_auto": self.left_auto,
             "auto_since": self.auto_since,
+            **({"mode_binding": self.mode_binding, "mode_control": asdict(self.mode)}
+               if self.mode_binding else {}),
             "cap": None if self.cap is None else {
                 "value": self.cap.value, "at": self.cap.at, "outside": self.cap.outside,
                 "window": self.cap.window, "correction": self.cap.correction},
@@ -151,7 +183,7 @@ class HumidifierCore:
         self._expire_own(now)
         if reading.available:
             self._gate(reading, now)
-        if self.away is not None:
+        if self.away is not None or self.mode.original:
             # Observe the first reading against the saved setback, even if startup
             # is offline. A different target still belongs to the owner.
             return
@@ -165,7 +197,7 @@ class HumidifierCore:
 
     def stop(self):
         self.monitoring = False
-        if self.away is None:
+        if self.away is None and not self.mode.original:
             self.last_seen = None
         self.hold_until = self.sent = self.gave_up = None
 
@@ -200,9 +232,83 @@ class HumidifierCore:
         self.sent = self.gave_up = None
         return "owner"
 
-    def decide(self, reading, target, now, *, writable):
+    def relinquish(self, reading, departure):
+        """A power, mode or target override ends both parts of the temporary adjustment."""
+        self.mode = ModeControl(blocked_trip=departure)
+        self.away = self.sent = self.gave_up = self.own_until = None
+        self.own = []
+        if reading.valid_target:
+            self.owner = self.last_seen = reading.target
+
+    def _mode_decision(self, reading, target, now, reason, departure, owner_change):
+        mode, original = reading.mode, self.mode.original
+        if self.mode.blocked_trip is not None:
+            if self.mode.blocked_trip == departure:
+                return Decision("manual_override")
+            self.mode = ModeControl()
+        user = reading.user_at is not None and reading.user_at >= (departure or self.mode.at)
+        changed = mode not in (None, "auto") and not (self.mode.pending and mode == original)
+        expired = self.mode.pending == "auto" and now - self.mode.at >= OWN_TTL_S
+        if ((original and (not reading.on or changed or user or expired or owner_change))
+                or (departure is not None and (not reading.on or mode == "sleep"
+                                               or (mode in MANUAL_MODES and (user or self.away is not None))))):
+            self.relinquish(reading, departure)
+            return Decision("manual_override")
+        # New targets count as manual changes even if the mode has not arrived yet.
+        if mode is None or not reading.valid_target or target is None or self.owner is None:
+            return Decision("no_owner")
+        if original and original not in reading.restorable:
+            return Decision("no_owner")
+        if self.mode.pending == mode:
+            if mode == "auto":
+                # Only our own confirmed switch bypasses the 30-minute auto wait.
+                self.left_auto, self.auto_since = False, None
+                self.mode = ModeControl(original, at=self.mode.at)
+            else:
+                self.mode = ModeControl()
+                return Decision("steady")
+        if self.holding(now):
+            return Decision("hold")
+        if self.mode.pending:
+            if now - self.mode.at < RETRY_S:
+                return Decision("waiting_echo")
+            if self.mode.pending == original:
+                # A lost speed confirmation must not disable weather control forever.
+                if now - self.mode.at >= OWN_TTL_S:
+                    self.mode = ModeControl()
+                    return None
+                if target != reading.target and reason != "saving":
+                    return None
+            if self.mode.attempts >= ATTEMPTS:
+                return Decision("mode_failed")
+        if mode in reading.restorable:
+            if (reason == "saving" and departure is not None and reading.on and target < reading.target
+                    and not self.sent and reading.low <= target <= min(reading.high, self.owner)):
+                return Decision("switch_auto", mode="auto")
+            return Decision("waiting_echo") if self.mode.pending else None
+        if not original:
+            return None
+        if reason in ("home", "unknown", "outside_hours"):
+            # Don't restore speed on top of a delayed setback or an unconfirmed cap.
+            if reading.target == target:
+                if self.own_until is not None and now < self.own_until and self.own:
+                    return Decision("waiting_echo")
+                if self.sent is not None and self.sent["value"] != target:
+                    # The unconfirmed lowering expired while we were waiting to return.
+                    self.sent = self.away = None
+                    self._expire_own(now)
+                return Decision("restore_mode", mode=original)
+        if self.mode.pending:
+            return Decision("waiting_echo")
+        return None
+
+    def decide(self, reading, target, now, *, writable, away_reason=None, departure=None, owner_change=False):
         if not reading.available:
             return Decision("unavailable")
+        if self.mode_binding:
+            decision = self._mode_decision(reading, target, now, away_reason, departure, owner_change)
+            if decision is not None:
+                return decision
         if (not reading.valid_target or self.owner is None or target is None
                 or not reading.low <= target <= min(reading.high, self.owner)):
             return Decision("no_owner")
@@ -257,6 +363,12 @@ class HumidifierCore:
             self.sent = {"value": value, "at": now, "attempts": 1}
             self.last_write_at = now
         self.gave_up = None
+
+    def sending_mode(self, reading, mode, now):
+        self._snapshot = self.to_dict()
+        original = self.mode.original or reading.mode
+        attempts = self.mode.attempts + 1 if self.mode.pending == mode else 1
+        self.mode = ModeControl(original, mode, now, attempts)
 
     def cancel_sending(self):
         if self._snapshot is not None:

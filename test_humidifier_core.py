@@ -265,5 +265,123 @@ class OwnershipTests(unittest.TestCase):
         again = HumidifierCore("humidifier.a", core.to_dict())
         self.assertEqual(again.decide(r(43), 55, 901, writable=True).send, 55)
 
+class ManualModeTests(unittest.TestCase):
+    def setUp(self):
+        self.binding = ["entry", "sensor.rh"]
+        self.core = HumidifierCore("humidifier.a", mode_binding=self.binding)
+        self.manual = self.read("manual_3")
+        self.auto = self.read("auto")
+        self.core.start(self.manual, 10)
+
+    def read(self, mode, target=55, **kw):
+        return Reading(True, True, mode, target, 50, 1, 70, ("manual_3", "manual_4"), **kw)
+
+    def step(self, reading, now, target=43, reason="saving", trip=11, writable=True):
+        event = self.core.observe(reading, now)
+        return self.core.decide(reading, target, now, writable=writable, away_reason=reason,
+                                departure=trip, owner_change=event == "owner")
+
+    def borrow(self):
+        self.assertEqual(self.step(self.manual, 11).mode, "auto")
+        self.core.sending_mode(self.manual, "auto", 11)
+        self.assertEqual(self.step(self.auto, 12).send, 43)
+        self.core.sending(43, 12, retry=False, away=True)
+        self.step(self.read("auto", 43), 13)
+
+    def test_late_arrival_waits_for_both_echoes_and_survives_a_restart(self):
+        self.borrow()
+        self.core = HumidifierCore("humidifier.a", self.core.to_dict(), mode_binding=self.binding)
+        self.assertIsNone(self.step(Reading(True, True, None, 43), 21, 45, "home", None).send)
+        self.assertEqual(self.step(self.read("auto", 43), 22, 45, "home", None).send, 45)
+        self.core.sending(45, 22, retry=False)
+        self.assertIsNone(self.step(self.read("auto", 43), 23, 45, "home", None).mode)
+        self.assertEqual(self.step(self.read("auto", 45), 24, 45, "home", None).mode, "manual_3")
+
+    def test_only_our_mode_echo_bypasses_the_device_wait(self):
+        self.assertIsNone(self.step(r(55, mode="manual_3"), 11).mode)
+        self.assertEqual(self.step(self.auto, 13).reason, "device_wait")
+        self.assertIsNone(self.step(self.manual, 14, 55, "waiting").mode)
+        self.assertIsNone(self.step(self.manual, 15, 40, "limited").mode)
+
+    def test_pending_auto_is_bounded_and_expires_even_across_restarts(self):
+        self.core.sending_mode(self.manual, "auto", 11)
+        self.assertIsNone(self.step(self.manual, 130).mode)
+        self.assertEqual(self.step(self.manual, 131).mode, "auto")
+        self.core.sending_mode(self.manual, "auto", 131)
+        self.assertIsNone(self.step(self.manual, 251).mode)
+        self.core = HumidifierCore("humidifier.a", self.core.to_dict(), mode_binding=self.binding)
+        self.assertIsNone(self.step(self.auto, 2000, 55, "home", None).mode)
+
+    def test_after_user_override_do_not_borrow_again_until_next_trip(self):
+        self.borrow()
+        for stamp in (20, 2021):
+            self.assertIsNone(self.step(self.read("manual_4", 43), stamp).mode)
+            self.core = HumidifierCore("humidifier.a", self.core.to_dict(), mode_binding=self.binding)
+        self.assertIsNone(self.step(self.read("auto", 43), 2022, 55, "home", None).mode)
+
+    def test_changed_target_or_explicit_mode_cancel_both_ownerships(self):
+        for reading in (self.read("auto", 49), self.read("auto", 43, user_at=15)):
+            self.setUp()
+            self.borrow()
+            self.step(reading, 15)
+            self.assertIsNone(self.step(reading, 2015).send)
+            self.assertIsNone(self.step(reading, 2020, reading.target, "home", None).mode)
+
+    def test_pending_setback_cannot_restore_mode_before_delayed_humidity_echo(self):
+        self.core.sending_mode(self.manual, "auto", 11)
+        self.step(self.auto, 12)
+        self.core.sending(43, 12, retry=False, away=True)
+        self.assertIsNone(self.step(self.auto, 14, 55, "home", None).mode)
+        self.assertEqual(self.step(self.read("auto", 43), 18, 55, "home", None).send, 55)
+
+    def test_record_only_and_cancellation_do_not_claim_a_mode(self):
+        before = self.core.to_dict()
+        proposed = self.step(self.manual, 11, writable=False)
+        self.assertEqual(proposed.mode, "auto")
+        self.assertEqual(self.core.to_dict(), before)
+        self.core.sending_mode(self.manual, "auto", 12)
+        self.core.cancel_sending()
+        self.assertEqual(self.core.to_dict(), before)
+
+    def test_changed_binding_never_restores_mode(self):
+        self.core.sending_mode(self.manual, "auto", 11)
+        saved = self.core.to_dict()
+        for binding in (None, ["new", "sensor.rh"], ["entry", "sensor.new"]):
+            self.core = HumidifierCore("humidifier.a", saved, mode_binding=binding)
+            self.assertIsNone(self.step(self.auto, 15, 55, "home", None).mode)
+
+    def test_a_new_binding_cannot_inherit_previous_setback(self):
+        self.borrow()
+        self.core = HumidifierCore("humidifier.a", self.core.to_dict(), mode_binding=["entry", "new_sensor"])
+        self.assertIsNone(self.core.owner)
+        self.assertIsNone(self.core.away)
+        self.assertIsNone(self.core.mode.original)
+
+    def test_missing_mode_does_not_hide_an_owner_target_change(self):
+        self.borrow()
+        self.step(Reading(True, True, None, 49), 14, 49, "home", None)
+        self.assertIsNone(self.step(self.read("auto", 49), 2000, 49, "home", None).mode)
+
+    def test_failed_speed_restore_does_not_block_later_cold_cap(self):
+        self.borrow()
+        self.step(self.read("auto", 43), 20, 55, "home", None)
+        self.core.sending(55, 20, retry=False)
+        for t in (21, 141):
+            self.assertEqual(self.step(self.auto, t, 55, "home", None).mode, "manual_3")
+            self.core.sending_mode(self.auto, "manual_3", t)
+        self.assertEqual(self.step(self.auto, 275, 55, "home", None).reason, "mode_failed")
+        self.assertEqual(self.step(self.auto, 1900, 35, "home", None).send, 35)
+
+    def test_unconfirmed_setback_cannot_block_the_next_departure(self):
+        self.core.sending_mode(self.manual, "auto", 11)
+        self.step(self.auto, 12)
+        self.core.sending(43, 12, retry=False, away=True)
+        self.assertIsNone(self.step(self.auto, 15, 55, "home", None).mode)
+        self.assertEqual(self.step(self.auto, 913, 55, "home", None).mode, "manual_3")
+        self.core.sending_mode(self.auto, "manual_3", 913)
+        self.step(self.manual, 915, 55, "home", None)
+        self.assertEqual(self.step(self.manual, 1916, trip=1916).mode, "auto")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -21,7 +21,9 @@ WARM = {"temperature": 20.0, "temperature_unit": "°C"}
 CASES = ("cold", "owner", "late_echo", "no_echo", "record_only", "manual", "missing", "restart",
          "fahrenheit", "device_range", "invalid_target", "unload_during_call", "periodic_save",
          "away_arrival", "away_floor", "away_cold", "away_stale", "away_cancel", "away_unload", "refill",
-         "mobile_refill", "away_mobile_unload")
+         "mobile_refill", "away_mobile_unload", "away_manual_default", "away_manual_arrival",
+         "away_manual_floor", "away_manual_cold", "away_manual_change", "away_manual_off",
+         "away_manual_cancel", "away_manual_late", "away_manual_replaced", "away_manual_capabilities")
 M = 60
 BASE = """homeassistant:
   name: Fixture
@@ -57,6 +59,7 @@ async def exercise(case):
     # Real time plus a test offset: weather reports never look newer than the controller's clock.
     HumidifierStatus._now = staticmethod(lambda: dt_util.utcnow().timestamp() + offset[0])
     away = case.startswith("away_")
+    manual = case.startswith("away_manual_")
     if away:
         # Keep actual button timestamps, sensor ages and local dates. Change just the hour.
         hour = [7 if case == "away_floor" else 10]
@@ -65,9 +68,9 @@ async def exercise(case):
     def percent(entity, value):
         hass.states.async_set(entity, str(value), {"unit_of_measurement": "%"})
 
-    def device(**changes):
+    def device(*, power="on", **changes):
         state = hass.states.get(H)
-        hass.states.async_set(H, "on", {**(state.attributes if state else HUMIDIFIER), **changes})
+        hass.states.async_set(H, power, {**(state.attributes if state else HUMIDIFIER), **changes})
 
     async def ignore(call):
         pass
@@ -83,24 +86,42 @@ async def exercise(case):
         elif behaviour[0] == "block":
             await never.wait()
 
+    async def set_mode(call):
+        assert call.data["entity_id"] == H
+        calls.append(call.data["mode"])
+        if behaviour[0] == "echo":
+            device(mode=call.data["mode"])
+
+    async def unexpected_power(call):
+        calls.append(call.service)
+
     try:
         for domain, action in (("climate", "set_temperature"), ("climate", "set_fan_mode"),
                                ("switch", "turn_on"), ("switch", "turn_off"), ("ai_task", "generate_data")):
             hass.services.async_register(domain, action, ignore)
         hass.services.async_register("humidifier", "set_humidity", set_humidity)
+        if manual:
+            hass.services.async_register("humidifier", "set_mode", set_mode)
+            for action in ("turn_on", "turn_off"):
+                hass.services.async_register("humidifier", action, unexpected_power)
         await hass.async_start()
         await hass.async_block_till_done()
         hass.states.async_set("sensor.bedroom", "22.5", {"unit_of_measurement": "°C"})
         hass.states.async_set("climate.fixture", "heat", {
             "current_temperature": 23.0, "target_temp_low": 21.5, "target_temp_high": 31})
         hass.states.async_set(W, "cloudy", WARM if away or case == "mobile_refill" else COLD)
-        device()
+        if manual:
+            device(mode="manual_3", manual_gear=3, supported_features=1)
+        else:
+            device()
         flow = hass.config_entries.flow
         form = await flow.async_init(DOMAIN, context={"source": SOURCE_USER})
         settings = SETTINGS if localized else SETTINGS | {"localized_entities": False}
         if away:
             percent(RH, 46)
             settings = settings | {"bedroom_humidity_sensor": RH, "away_humidity_floor": 40}
+            if manual and case != "away_manual_default":
+                settings["away_manual_mode"] = True
         if case in ("refill", "mobile_refill", "away_mobile_unload"):
             from homeassistant.components import persistent_notification
             from homeassistant.core import callback
@@ -342,6 +363,110 @@ async def exercise(case):
             await loaded()
             check_pushes(10)  # Ambiguous delivery at unload must not be retried.
             assert [action for action, _ in notices] == ["added"], notices
+        elif case == "away_manual_replaced":
+            from homeassistant.helpers import entity_registry as er
+
+            await enable()
+            hass.states.async_remove(H)
+            item = er.async_get(hass).async_get_or_create("humidifier", "fixture", "new", suggested_object_id="fixture")
+            assert item.entity_id == H
+            device(mode="manual_3", manual_gear=3, supported_features=1)
+            await reload()
+            await press("departure")
+            assert not calls, calls
+        elif case == "away_manual_capabilities":
+            await enable()
+            percent(RH, 45.9)
+            await press("departure")
+            assert not calls
+            for changes in ({"manual_gear": 2}, {"manual_gear": True}, {"supported_features": 0},
+                            {"available_modes": ["auto"]}, {"mode": "MANUAL_3"},
+                            {"min_humidity": None}, {"humidity": 55.5}):
+                device(**(HUMIDIFIER | {"manual_gear": 3, "mode": "manual_3", "supported_features": 1} | changes))
+                percent(RH, 46)
+                await settle()
+                assert not calls, (changes, calls)
+        elif case == "away_manual_late":
+            behaviour[0] = "silent"
+            await choose("control", "自动")
+            await choose("humidifier_control", "仅记录")
+            await press("departure")
+            assert not calls, calls
+            await choose("humidifier_control", "自动")
+            await settle()
+            assert calls == ["auto"], calls
+            await press("arrival")
+            assert calls == ["auto"], calls
+            device(mode="auto")  # The original command reached the device after arrival.
+            await settle()
+            assert calls == ["auto", "manual_3"], calls
+        elif manual:
+            await enable()
+            assert not calls, calls
+            if case == "away_manual_arrival":
+                behaviour[0] = "silent"  # A successful service call is not a device acknowledgement.
+            elif case == "away_manual_cancel":
+                save = status()._save
+
+                async def change_during_save():
+                    await save()
+                    status()._save = save
+                    device(mode="manual_4", manual_gear=4)
+
+                status()._save = change_during_save
+            await press("departure")
+            if case in ("away_manual_default", "away_manual_cancel"):
+                await reload()
+                await settle()
+                assert not calls, calls
+                mode = "manual_3" if case == "away_manual_default" else "manual_4"
+                assert hass.states.get(H).attributes["mode"] == mode
+            elif case == "away_manual_arrival":
+                assert calls == ["auto"], calls
+                await reload()
+                assert calls == ["auto"], calls
+                device(mode="auto")
+                await settle()
+                assert calls == ["auto", 43], calls
+                device(humidity=43)
+                await settle()
+                await reload()
+                await press("arrival")
+                assert calls == ["auto", 43, 55], calls
+                device(humidity=55)
+                await settle()
+                assert calls == ["auto", 43, 55, "manual_3"], calls
+                device(mode="manual_3")
+                await settle()
+                await reload()
+                assert calls == ["auto", 43, 55, "manual_3"], calls
+            elif case == "away_manual_floor":
+                assert calls == ["auto", 43], calls
+                percent(RH, 43)
+                await settle()
+                assert calls == ["auto", 43, 55] and hass.states.get(H).attributes["mode"] == "auto", calls
+                hour[0] = 17
+                await settle()
+                assert calls == ["auto", 43, 55, "manual_3"], calls
+            elif case == "away_manual_cold":
+                assert calls == ["auto", 43], calls
+                hass.states.async_set(W, "cloudy", COLD)
+                await settle()
+                assert calls == ["auto", 43, 40], calls
+                await press("arrival")
+                assert calls == ["auto", 43, 40, "manual_3"], calls
+                assert hass.states.get(H).attributes["humidity"] == 40
+            else:
+                assert calls == ["auto", 43], calls
+                if case == "away_manual_off":
+                    device(power="off")
+                else:
+                    assert case == "away_manual_change"
+                    device(mode="manual_4", manual_gear=4)
+                await settle()
+                await reload()
+                await press("arrival")
+                assert calls == ["auto", 43], calls
         elif away:
             await enable()
             assert not calls, calls  # No explicit departure yet.

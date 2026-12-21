@@ -40,6 +40,7 @@ Go to **Developer tools → States** and note each entity ID, raw state and attr
 | 加湿器上限与目标 · Humidity limit and target | `冷天上限_%`, `计算目标_%` | `cap`, `target` |
 | 卧室湿度和下限 · Room humidity and floor | `卧室湿度_%`, `实测下限_%` | `bedroom_humidity`, `away_humidity_floor` |
 | 离家节水 · Water saving | `离家节水` → `离家节水` | `away_humidity` → `saving` |
+| 临时切档 · Temporary mode change | `原手动档`, `建议模式` | `original_mode`, `proposed_mode` |
 | 水位与提示 · Tank level and reminder | `水位_%`, `水位状态` → `正常`, `请补水`, `水位未知` | `water_level`, `water_status` → `normal`, `low`, `unknown` |
 
 向一部手机发送两档提醒时，可直接配置「补水提醒接收手机」，无需自动化。若使用下列自定义自动化，请将该选项留空，避免重复推送。
