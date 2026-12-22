@@ -673,6 +673,107 @@ async def exercise(case):
             await entries.async_remove(result["result"].entry_id)
             await hass.async_block_till_done()
             assert hass.states.is_state(status._mode, "暂停") and not calls
+        elif case == "humidity_features":
+            from unittest.mock import patch
+
+            from custom_components.bedroom_heat.config import vol
+
+            registry = entity_registry.async_get(hass)
+            options = ("home_humidity_boost", "humidity_return", "water_learning")
+            enabled = dict.fromkeys(options, True)
+            hass.states.async_set("weather.fixture", "sunny", {"temperature": 8.0, "temperature_unit": "°C"})
+            for action in ("set_mode", "set_humidity", "turn_on", "turn_off"):
+                hass.services.async_register("humidifier", action, command)
+
+            def register(domain, name, uid):
+                item = registry.async_get_or_create(domain, "fixture", uid, suggested_object_id=name)
+                if domain == "humidifier":
+                    hass.states.async_set(item.entity_id, "on", HUMIDIFIER)
+                else:
+                    hass.states.async_set(item.entity_id, "47", {"unit_of_measurement": "%"})
+                return item
+
+            unit = register("humidifier", "fixture", "first_unit")
+            room = register("sensor", "room_rh", "first_room")
+            tank = register("sensor", "tank", "first_tank")
+            choice = SETTINGS | {"weather": "weather.fixture", "humidifier": unit.entity_id}
+            inputs = {"bedroom_humidity_sensor": room.entity_id, "water_level_sensor": tank.entity_id}
+            selected = choice | inputs | enabled
+            form = await start()
+            schema = form["data_schema"]
+            for option in options:
+                assert schema(choice | inputs)[option] is False
+                for bad in ({option: "true"}, {option: 1}, {f"{option}_ids": [unit.id, tank.id]}):
+                    with TestCase().assertRaises(vol.Invalid):
+                        schema(choice | inputs | bad)
+                form = await submit(form, choice | {"bedroom_humidity_sensor": room.entity_id, option: True})
+                assert form["errors"].get(option) == "needs_water_level", form.get("errors")
+            for option in options[:2]:
+                form = await submit(form, choice | {"water_level_sensor": tank.entity_id, option: True})
+                assert form["errors"].get(option) == "needs_bedroom_humidity", form.get("errors")
+            hass.states.async_set("sensor.temporary", "55", {"unit_of_measurement": "%"})
+            disabled = register("sensor", "disabled", "disabled")
+            registry.async_update_entity(disabled.entity_id, disabled_by=entity_registry.RegistryEntryDisabler.USER)
+            for bad in ("sensor.temporary", disabled.entity_id):
+                form = await submit(form, selected | {"water_level_sensor": bad})
+                assert all(form["errors"].get(k) == "humidity_registration_required" for k in options)
+                assert not entries.async_entries(DOMAIN) and not calls
+
+            # Replacing a registered tank under the same entity ID during the
+            # extra temperature step must invalidate all three permissions.
+            hass.states.async_set("climate.other", "heat", {
+                "min_temp": 7, "max_temp": 30, "target_temp_step": 1, "current_temperature": 23.1,
+                "supported_features": 1, "temperature": 24})
+            form = await submit(form, selected | {"thermostat": "climate.other"})
+            assert form["step_id"] == "targets", form.get("errors")
+            hass.states.async_remove(tank.entity_id)
+            registry.async_remove(tank.entity_id)
+            new_tank = register("sensor", "tank", "replacement")
+            assert new_tank.id != tank.id and new_tank.entity_id == tank.entity_id
+            form = await submit(form, {"home": 24, "away": 22})
+            assert all(form["errors"].get(k) == "humidity_binding_changed" for k in options)
+            assert not entries.async_entries(DOMAIN) and not calls
+
+            done = await submit(form, selected)
+            assert done["type"] == "create_entry", done.get("errors")
+            entry = done["result"]
+            await loaded(entry)
+            assert entry.data["away_manual_mode"] is False
+            assert all(entry.data[k] is True for k in options)
+            for key in options[:2]:
+                assert entry.data[f"{key}_ids"] == [unit.id, room.id, new_tank.id]
+            assert entry.data["water_learning_ids"] == [unit.id, new_tank.id]
+            ctx = {"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+            form = await flow.async_init(DOMAIN, context=ctx)
+            # Simulate a borrowed speed while heating itself is already paused.
+            with patch.object(type(entry.runtime_data.humidifier_status), "borrowed_speed", True):
+                form = await submit(form, choice | inputs)
+                assert form["errors"].get("base") == "busy" and entry.data["home_humidity_boost"]
+            other = register("humidifier", "other", "other_unit")
+            form = await submit(form, selected | {"humidifier": other.entity_id})
+            assert all(form["errors"].get(k) == "humidity_binding_changed" for k in options)
+            hass.states.async_remove(room.entity_id)
+            registry.async_remove(room.entity_id)
+            new_room = register("sensor", "room_rh", "new_room")
+            assert new_room.id != room.id and new_room.entity_id == room.entity_id
+            form = await submit(form, selected)
+            assert all(form["errors"].get(k) == "humidity_binding_changed" for k in options[:2])
+            assert "water_learning" not in form["errors"] and not calls
+            # Learning alone needs no room or speed permission.
+            done = await submit(form, choice | {"water_level_sensor": new_tank.entity_id, "water_learning": True})
+            assert done["reason"] == "reconfigure_successful", done
+            await loaded(entry)
+            assert entry.data["water_learning_ids"] == [unit.id, new_tank.id]
+            for key in options[:2]:
+                assert key not in entry.data and f"{key}_ids" not in entry.data
+            # Either control may be enabled without opting in to learning or the other control.
+            for option in options[:2]:
+                done = await submit(await flow.async_init(DOMAIN, context=ctx), choice | inputs | {option: True})
+                assert done["reason"] == "reconfigure_successful", done
+                await loaded(entry)
+                assert entry.data[f"{option}_ids"] == [unit.id, new_room.id, new_tank.id]
+                assert all(entry.data[k] is False and f"{k}_ids" not in entry.data for k in options if k != option)
+                assert entry.data["away_manual_mode"] is False and not calls
         elif case == "humidifier":
             hass.states.async_set("humidifier.fixture", "on", HUMIDIFIER)
             hass.states.async_set("weather.fixture", "cloudy", {"temperature": -10.0, "temperature_unit": "°C"})
@@ -992,7 +1093,7 @@ async def exercise(case):
 
 
 def run():
-    for cases in (("new", "restart"), ("yaml", "migrate", "rollback"), ("humidifier",),
+    for cases in (("new", "restart"), ("yaml", "migrate", "rollback"), ("humidifier",), ("humidity_features",),
                   ("yaml", "migrate_humidifier"), ("preferences", "preferences_restart"),
                   ("preferences_guards",), ("yaml_preferences",), ("localized", "localized_restart"),
                   ("localized_upgrade",), ("yaml", "migrate_localized"), ("yaml_localized",),

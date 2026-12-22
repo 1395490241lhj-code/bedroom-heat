@@ -94,13 +94,15 @@ def percent_reading(value, unit, device_class, *, water=False):
     return number if 0 <= number <= 100 else None
 
 
-def away_target(normal, minimum, floor, room, presence, today, hour, active):
+def away_target(normal, minimum, floor, room, presence, today, hour, active, *, within_window=None):
     """A setback may only lower the normal (already weather-limited) target."""
     if presence == "home":
         return normal, "home"
     if presence != "away" or not today:
         return normal, "unknown"
-    if not 8 <= hour < 17:
+    if within_window is None:
+        within_window = 8 <= hour < 17
+    if not within_window:
         return normal, "outside_hours"
     if room is None:
         return normal, "stale"

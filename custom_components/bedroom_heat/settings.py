@@ -6,6 +6,13 @@ from .humidity_policy import WINDOW_TYPES
 DOMAIN = "bedroom_heat"
 PLATFORMS = ("select", "datetime", "button")
 HUMIDIFIER_PLATFORMS = ("select", "number")
+HUMIDITY_SENSORS = ("bedroom_humidity_sensor", "water_level_sensor")
+HUMIDITY_FEATURES = {
+    "away_manual_mode": ("humidifier", "bedroom_humidity_sensor"),
+    "home_humidity_boost": ("humidifier", *HUMIDITY_SENSORS),
+    "humidity_return": ("humidifier", *HUMIDITY_SENSORS),
+    "water_learning": ("humidifier", "water_level_sensor"),
+}
 HUMIDIFIER_MODES = ["关闭", "仅记录", "自动"]
 CONTROL_OPTIONS = ["暂停", "自动"]
 AI_OPTIONS = ["仅本地", "OpenAI", "Claude", "Gemini"]

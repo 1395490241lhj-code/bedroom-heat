@@ -14,6 +14,32 @@ def bundle(language):
 
 
 class EntityStringsTests(unittest.TestCase):
+    def test_humidity_boost_return_and_learning_are_independent_options(self):
+        self.assertEqual(json.loads((ROOT / "strings.json").read_bytes()), bundle("en"))
+        options = ("home_humidity_boost", "humidity_return", "water_learning")
+        for language in ("en", "zh-Hans"):
+            data = bundle(language)
+            for step in ("user", "reconfigure"):
+                form = data["config"]["step"][step]
+                self.assertEqual(len({form["data"][key] for key in options}), len(options))
+                for key in options:
+                    self.assertTrue(form["data_description"][key].strip())
+                for threshold in ("45%", "40%"):
+                    self.assertIn(threshold, form["data_description"]["home_humidity_boost"])
+                for threshold in ("50%", "20%", "17:00"):
+                    self.assertIn(threshold, form["data_description"]["humidity_return"])
+            for key in ("humidity_binding_changed", "humidity_registration_required"):
+                self.assertTrue(data["config"]["error"][key].strip())
+            humidity = data["entity"]["sensor"]["humidifier_status"]
+            for key in ("boost_watch", "boost_up", "boost_active", "boost_down", "boost_end", "boost_blocked"):
+                self.assertTrue(humidity["state"][key].strip())
+            attrs = humidity["state_attributes"]
+            for key in ("return_at", "saving_until", "boost_limit", "boost_speed", "boost_pending",
+                        "learning_status", "water_samples", "water_rates"):
+                self.assertTrue(attrs[key]["name"].strip())
+            self.assertCountEqual(attrs["learning_status"]["state"],
+                                  ("waiting", "recording", "memory_only", "unavailable"))
+
     def test_optional_away_humidity_controls_and_status_labels(self):
         for language in ("en", "zh-Hans"):
             data = bundle(language)

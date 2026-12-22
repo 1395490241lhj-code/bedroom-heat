@@ -2,9 +2,9 @@
 
 [简体中文指南](../README.md) · [English guide](../README.en.md)
 
-新建图形配置默认开启「使用可翻译的实体状态」。升级旧条目或保留纯 YAML 配置时，原始值默认不变。以下离家节水和水位字段尚未包含在 `1.16.0b5` 中。
+新建图形配置默认开启「使用可翻译的实体状态」。升级旧条目或保留纯 YAML 配置时，原始值默认不变。以下离家节水、居家补湿和耗水学习字段尚未包含在 `1.16.0b5` 中。
 
-New UI entries enable **Translate entity states** by default. Existing entries and pure YAML installations keep legacy values on upgrade. The away humidity and water level fields below are not in `1.16.0b5`.
+New UI entries enable **Translate entity states** by default. Existing entries and pure YAML installations keep legacy values on upgrade. The water saving, humidity boost and water use fields below are not in `1.16.0b5`.
 
 ## 先检查实际值 · Check the raw state first
 
@@ -42,6 +42,13 @@ Go to **Developer tools → States** and note each entity ID, raw state and attr
 | 离家节水 · Water saving | `离家节水` → `离家节水` | `away_humidity` → `saving` |
 | 临时切档 · Temporary mode change | `原手动档`, `建议模式` | `original_mode`, `proposed_mode` |
 | 水位与提示 · Tank level and reminder | `水位_%`, `水位状态` → `正常`, `请补水`, `水位未知` | `water_level`, `water_status` → `normal`, `low`, `unknown` |
+| 预计到家与节水截止 · Expected return and end of saving | `预计到家`, `节水截止` | `return_at`, `saving_until` |
+| 居家补湿 · Humidity boost | `居家升档湿度上限_%`, `居家补湿档`, `居家待确认档` | `boost_limit`, `boost_speed`, `boost_pending` |
+| 耗水学习 · Water use by mode | `耗水学习`, `耗水样本数`, `各模式耗水` | `learning_status`, `water_samples`, `water_rates` |
+
+在「加湿器调节状态」上读取后三组属性。启用翻译后，`water_rates` 按模式列出 `points_per_hour`（每小时下降的水位百分点）、`samples`（样本数）和 `hours`（累计小时）。尚无有效样本时，该模式可能缺失。预计到家时间只用于安排恢复，判断是否到家仍请读取温控的 `presence`。
+
+Read the last three groups on the humidity status sensor. In translated mode, `water_rates` maps each mode to `points_per_hour`, `samples` and `hours`. A missing mode means no estimate is available. Use the heating sensor’s `presence` to confirm arrival. The humidifier’s `return_at` is only a scheduled time.
 
 向一部手机发送两档提醒时，可直接配置「补水提醒接收手机」，无需自动化。若使用下列自定义自动化，请将该选项留空，避免重复推送。
 

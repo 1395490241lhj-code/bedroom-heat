@@ -935,6 +935,8 @@ class HeatingStatus(SensorEntity):
                 self._cold.unblock()
                 await self._save()
             return
+        if entity == self._eta and self._humidity_changed:
+            self._humidity_changed()
         if entity == self._eta and self._trip and self._trip.requested and before and after:
             obs = self._records.active.get("scheduled")
             if (obs and not obs.conditions.get("rescheduled")
@@ -1021,6 +1023,15 @@ class HeatingStatus(SensorEntity):
             async with self._lock:
                 if self._ready:
                     await self._evaluate()
+
+    def humidity_return(self, left):
+        """Resolve the current departure with the same dated override and weekly preferences."""
+        if left is None:
+            return None
+        try:
+            return self._due(left)
+        except (OverflowError, ValueError, OSError):
+            return None
 
     def _due(self, left):
         return self._arrival_for(left, self.hass.states.get(self._eta))

@@ -8,8 +8,10 @@ async def async_remove_entry(hass, entry):
 
     from .humidifier_control import REFILL_ID
     from .refill import store_key
+    from .water_learning import learning_key
 
     await Store(hass, 1, store_key(entry)).async_remove()
+    await Store(hass, 1, learning_key(entry)).async_remove()
     binding = hass.data.get(REFILL_ID)
     if binding and binding[0] == entry.entry_id:
         hass.data.pop(REFILL_ID, None)

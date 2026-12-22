@@ -11,10 +11,13 @@
           "weather": "Weather",
           "erv_switch": "Ventilation switch",
           "humidifier": "Humidifier",
-          "bedroom_humidity_sensor": "Bedroom humidity for away control",
+          "bedroom_humidity_sensor": "Bedroom humidity",
           "water_level_sensor": "Humidifier water level",
           "away_humidity_floor": "Minimum bedroom humidity while away",
           "away_manual_mode": "Allow a temporary switch to automatic mode while away",
+          "home_humidity_boost": "Raise the speed when humidity is low at home",
+          "humidity_return": "End water saving based on return time and tank level",
+          "water_learning": "Learn water use by mode",
           "refill_notification": "Show refill notifications in Home Assistant",
           "refill_notify": "Phone for refill reminders",
           "preheat_cap": "Return preheat ceiling",
@@ -26,10 +29,13 @@
           "living_sensor": "Without this reading the controller cannot detect an overheated living room.",
           "erv_switch": "Only select ventilation equipment that this controller may switch on and off.",
           "humidifier": "Optional. Select a weather entity as well. The humidity cap starts off and can be tested in Record only mode.",
-          "bedroom_humidity_sensor": "Optional. Choose a separate humidity sensor (%) to save water from 08:00 to 17:00 after everyone leaves. Use a sensor that reports at least every 10 minutes.",
+          "bedroom_humidity_sensor": "Optional. Choose a separate humidity sensor (%) that reports at least every 10 minutes. After everyone leaves, water saving runs from 08:00 to 17:00 by default.",
           "water_level_sensor": "Optional. Choose a tank level sensor (%). At 20% or less, the humidity status shows a refill reminder.",
           "away_humidity_floor": "Used only with a bedroom humidity sensor. At a 40% floor, saving starts at 46% and ends at 43%. The original setting and cold-weather limit still apply.",
-          "away_manual_mode": "Requires a bedroom humidity sensor and a humidifier that reports auto and its manual speed (manual_1 to manual_5). When saving water, the controller may switch to auto. It restores the original speed on return or at 17:00 unless you take over.",
+          "away_manual_mode": "Requires a bedroom humidity sensor and a humidifier that reports auto and its manual speed (manual_1 to manual_5). It can switch to auto while saving water and restore the original speed on arrival or when the saving period ends, unless you take over.",
+          "home_humidity_boost": "Requires bedroom humidity and water level sensors. When someone is home, manual speed 3 can rise to 4 after 10 minutes below 45%, then to 5 after another 15 minutes below 40%. The cold-weather limit applies. Daytime boosts end at 22:00.",
+          "humidity_return": "Requires bedroom humidity and water level sensors. End saving 60 minutes before the expected return if the tank is over 50% full, or 30 minutes early if it is over 20% full. Otherwise, wait until the expected return. Use 17:00 if no return is scheduled. The latest end time is 22:00.",
+          "water_learning": "Requires a water level sensor. Record how fast the tank level falls in each mode. These local estimates do not control the humidifier or trigger reminders.",
           "refill_notification": "Show an in-app reminder when a water level sensor is selected and both controls are Automatic. Phone notifications are configured separately.",
           "refill_notify": "Optional. Select one Companion App notification entity and a water level sensor. With both controls set to Automatic, the phone gets one alert at 20% or less and another after 10 minutes at 0%. Delivery may use the cloud. Leave blank to disable phone alerts.",
           "preheat_cap": "Limits return preheating only. Night and cold protection limits stay the same.",
@@ -49,10 +55,13 @@
           "weather": "Weather",
           "erv_switch": "Ventilation switch",
           "humidifier": "Humidifier",
-          "bedroom_humidity_sensor": "Bedroom humidity for away control",
+          "bedroom_humidity_sensor": "Bedroom humidity",
           "water_level_sensor": "Humidifier water level",
           "away_humidity_floor": "Minimum bedroom humidity while away",
           "away_manual_mode": "Allow a temporary switch to automatic mode while away",
+          "home_humidity_boost": "Raise the speed when humidity is low at home",
+          "humidity_return": "End water saving based on return time and tank level",
+          "water_learning": "Learn water use by mode",
           "refill_notification": "Show refill notifications in Home Assistant",
           "refill_notify": "Phone for refill reminders",
           "preheat_cap": "Return preheat ceiling",
@@ -63,10 +72,13 @@
           "living_sensor": "Without this reading the controller cannot detect an overheated living room.",
           "erv_switch": "Only select ventilation equipment that this controller may switch on and off.",
           "humidifier": "Optional. Select a weather entity as well. The humidity cap starts off and can be tested in Record only mode.",
-          "bedroom_humidity_sensor": "Optional. Choose a separate humidity sensor (%) to save water from 08:00 to 17:00 after everyone leaves. Use a sensor that reports at least every 10 minutes.",
+          "bedroom_humidity_sensor": "Optional. Choose a separate humidity sensor (%) that reports at least every 10 minutes. After everyone leaves, water saving runs from 08:00 to 17:00 by default.",
           "water_level_sensor": "Optional. Choose a tank level sensor (%). At 20% or less, the humidity status shows a refill reminder.",
           "away_humidity_floor": "Used only with a bedroom humidity sensor. At a 40% floor, saving starts at 46% and ends at 43%. The original setting and cold-weather limit still apply.",
-          "away_manual_mode": "Requires a bedroom humidity sensor and a humidifier that reports auto and its manual speed (manual_1 to manual_5). When saving water, the controller may switch to auto. It restores the original speed on return or at 17:00 unless you take over.",
+          "away_manual_mode": "Requires a bedroom humidity sensor and a humidifier that reports auto and its manual speed (manual_1 to manual_5). It can switch to auto while saving water and restore the original speed on arrival or when the saving period ends, unless you take over.",
+          "home_humidity_boost": "Requires bedroom humidity and water level sensors. When someone is home, manual speed 3 can rise to 4 after 10 minutes below 45%, then to 5 after another 15 minutes below 40%. The cold-weather limit applies. Daytime boosts end at 22:00.",
+          "humidity_return": "Requires bedroom humidity and water level sensors. End saving 60 minutes before the expected return if the tank is over 50% full, or 30 minutes early if it is over 20% full. Otherwise, wait until the expected return. Use 17:00 if no return is scheduled. The latest end time is 22:00.",
+          "water_learning": "Requires a water level sensor. Record how fast the tank level falls in each mode. These local estimates do not control the humidifier or trigger reminders.",
           "refill_notification": "Show an in-app reminder when a water level sensor is selected and both controls are Automatic. Phone notifications are configured separately.",
           "refill_notify": "Optional. Select one Companion App notification entity and a water level sensor. With both controls set to Automatic, the phone gets one alert at 20% or less and another after 10 minutes at 0%. Delivery may use the cloud. Leave blank to disable phone alerts.",
           "preheat_cap": "Limits return preheating only. Night and cold protection limits stay the same.",
@@ -91,7 +103,7 @@
       "range": "Check heating support, the current temperature, the setpoint or both bounds, and the device step in °C.",
       "duplicate": "Choose a different sensor for the living room.",
       "invalid_cap": "Select 24 to 25.5 °C in 0.5 °C steps.",
-      "busy": "Finish pending operations in the original installation, then pause control and select local only.",
+      "busy": "Wait for any trip to finish and for temporary settings, including humidifier speeds, to be restored. Then choose Paused and Local only.",
       "helpers": "Keep all five YAML helpers available, with control paused and AI set to local only.",
       "mapping_conflict": "Use the original devices to migrate. Change them later using Reconfigure.",
       "needs_weather": "Select a weather entity to use the humidifier.",
@@ -99,15 +111,17 @@
       "device_limits": "The away or home setpoint does not match the thermostat range or step. Check the device limits and setpoints.",
       "invalid_targets": "Choose supported values. Away must be below Return, and Return must not exceed the preheat ceiling.",
       "needs_humidifier": "Select a humidifier to use this sensor.",
-      "needs_water_level": "Select a water level sensor or turn off in-app reminders and clear the phone selection.",
-      "needs_bedroom_humidity": "Select a bedroom humidity sensor or turn off automatic mode switching.",
+      "needs_water_level": "Select a water level sensor or disable options that use it and clear the phone selection.",
+      "needs_bedroom_humidity": "Select a bedroom humidity sensor or disable options that use it.",
       "manual_mode_changed": "To change the humidifier or bedroom humidity sensor, turn this option off and save. Reconfigure again to allow mode switching with the new device.",
       "duplicate_humidity": "Use separate sensors for bedroom humidity and tank level.",
       "humidity_percent": "Choose a bedroom humidity sensor reporting 0 to 100%.",
       "water_percent": "Choose a water level sensor reporting 0 to 100%.",
       "invalid_humidity_floor": "Enter a whole number from 1 to 94%.",
       "invalid_refill_phone": "Choose an available Companion App notification entity or clear the phone selection.",
-      "refill_phone_changed": "The phone registration changed. Clear the phone selection and save before choosing it again."
+      "refill_phone_changed": "The phone registration changed. Clear the phone selection and save before choosing it again.",
+      "humidity_binding_changed": "The humidifier or a sensor has changed. Turn this option off and save, then reconfigure to enable it for the new devices.",
+      "humidity_registration_required": "Select a humidifier and sensors that are registered and enabled in Home Assistant."
     },
     "abort": {
       "yaml_active": "The YAML controller is active. Keep it or follow the migration guide to remove only the sensor platform and restart.",
@@ -760,7 +774,13 @@
           "switch_auto": "Switching to automatic mode while away",
           "restore_mode": "Restoring the original manual speed",
           "manual_override": "Manual control for this trip",
-          "mode_failed": "Humidifier mode unconfirmed"
+          "mode_failed": "Humidifier mode unconfirmed",
+          "boost_watch": "Checking how long humidity stays low",
+          "boost_up": "Increasing humidifier speed",
+          "boost_active": "Boosting humidity at home",
+          "boost_down": "Reducing humidifier speed",
+          "boost_end": "Ending the boost and restoring speed 3",
+          "boost_blocked": "Boost conditions not met"
         },
         "state_attributes": {
           "cap": {
@@ -859,6 +879,36 @@
           },
           "proposed_mode": {
             "name": "Proposed mode"
+          },
+          "return_at": {
+            "name": "Expected return"
+          },
+          "saving_until": {
+            "name": "Water saving ends"
+          },
+          "boost_limit": {
+            "name": "Humidity limit for the boost (%)"
+          },
+          "boost_speed": {
+            "name": "Current boost speed"
+          },
+          "boost_pending": {
+            "name": "Speed awaiting confirmation"
+          },
+          "learning_status": {
+            "name": "Water use learning",
+            "state": {
+              "waiting": "Waiting for the water level to fall",
+              "recording": "Recording water use by mode",
+              "memory_only": "Samples held in memory only",
+              "unavailable": "Water use learning unavailable"
+            }
+          },
+          "water_samples": {
+            "name": "Water use samples"
+          },
+          "water_rates": {
+            "name": "Water level drop by mode (percentage points/hour)"
           }
         }
       }

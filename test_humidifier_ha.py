@@ -1,10 +1,12 @@
 """Offline HA humidifier checks. Run python3 -B test_humidifier_ha.py in the HA image."""
 import asyncio
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 DOMAIN = "bedroom_heat"
 ROOT = Path(__file__).resolve().parent
@@ -18,12 +20,16 @@ SETTINGS = {"thermostat": "climate.fixture", "bedroom_sensor": "sensor.bedroom",
             "weather": W, "humidifier": H}
 COLD = {"temperature": -10.0, "temperature_unit": "°C"}  # 老式双层 gives a 40 % cap.
 WARM = {"temperature": 20.0, "temperature_unit": "°C"}
+COMFORT_CASES = ("home_boost", "home_night", "home_override", "home_cancel", "home_replaced", "home_recover",
+                 "home_handoff", "home_weather", "home_manual", "return_eta", "return_low", "return_replaced",
+                 "return_deadline", "water_learning")
 CASES = ("cold", "owner", "late_echo", "no_echo", "record_only", "manual", "missing", "restart",
          "fahrenheit", "device_range", "invalid_target", "unload_during_call", "periodic_save",
          "away_arrival", "away_floor", "away_cold", "away_stale", "away_cancel", "away_unload", "refill",
          "mobile_refill", "away_mobile_unload", "away_manual_default", "away_manual_arrival",
          "away_manual_floor", "away_manual_cold", "away_manual_change", "away_manual_off",
-         "away_manual_cancel", "away_manual_late", "away_manual_replaced", "away_manual_capabilities")
+         "away_manual_cancel", "away_manual_late", "away_manual_replaced", "away_manual_capabilities",
+         *COMFORT_CASES)
 M = 60
 BASE = """homeassistant:
   name: Fixture
@@ -56,21 +62,43 @@ async def exercise(case):
     loop.set_exception_handler(lambda _, context: errors.append(context))
     calls, offset, behaviour = [], [0], ["echo"]
     called, never = asyncio.Event(), asyncio.Event()
-    # Real time plus a test offset: weather reports never look newer than the controller's clock.
-    HumidifierStatus._now = staticmethod(lambda: dt_util.utcnow().timestamp() + offset[0])
+    comfort = case in COMFORT_CASES
+    # A Saturday has no default return. Keep the real button, date/time and state services.
+    start = datetime(2027, 1, 16, 10, tzinfo=timezone.utc)
+    if case == "home_night":
+        start = start.replace(hour=21, minute=30)
+    elif case == "return_deadline":
+        start = start.replace(hour=16, minute=50)
+    clock = patch.object(dt_util, "utcnow", side_effect=lambda: start + timedelta(seconds=offset[0]))
+    if not comfort:
+        # Real time plus a test offset: weather reports never look newer than the controller's clock.
+        HumidifierStatus._now = staticmethod(lambda: dt_util.utcnow().timestamp() + offset[0])
     away = case.startswith("away_")
-    manual = case.startswith("away_manual_")
+    manual = case.startswith("away_manual_") or (comfort and case not in ("return_low", "return_replaced"))
     if away:
         # Keep actual button timestamps, sensor ages and local dates. Change just the hour.
         hour = [7 if case == "away_floor" else 10]
         HumidifierStatus._local = staticmethod(lambda stamp: dt_util.utc_from_timestamp(stamp).replace(hour=hour[0]))
 
+    def report(entity, value, attrs, context=None):
+        if not comfort:
+            hass.states.async_set(entity, value, attrs)
+            return
+        # HA timestamps state reports independently of dt_util.utcnow().
+        stamp = dt_util.utcnow().timestamp()
+        setter = hass.states.async_set.__func__.__code__
+        if "timestamp" in setter.co_varnames[:setter.co_argcount + setter.co_kwonlyargcount]:
+            hass.states.async_set(entity, value, attrs, context=context, timestamp=stamp)
+        else:
+            hass.states.async_set_internal(entity, value, attrs, False, context, None, stamp)
+        assert hass.states.get(entity).last_reported.timestamp() == stamp
+
     def percent(entity, value):
-        hass.states.async_set(entity, str(value), {"unit_of_measurement": "%"})
+        report(entity, str(value), {"unit_of_measurement": "%"})
 
     def device(*, power="on", **changes):
         state = hass.states.get(H)
-        hass.states.async_set(H, power, {**(state.attributes if state else HUMIDIFIER), **changes})
+        report(H, power, {**(state.attributes if state else HUMIDIFIER), **changes})
 
     async def ignore(call):
         pass
@@ -90,7 +118,9 @@ async def exercise(case):
         assert call.data["entity_id"] == H
         calls.append(call.data["mode"])
         if behaviour[0] == "echo":
-            device(mode=call.data["mode"])
+            mode = call.data["mode"]
+            gear = {"manual_gear": int(mode[-1])} if mode.startswith("manual_") else {}
+            device(mode=mode, **gear)
 
     async def unexpected_power(call):
         calls.append(call.service)
@@ -106,10 +136,20 @@ async def exercise(case):
                 hass.services.async_register("humidifier", action, unexpected_power)
         await hass.async_start()
         await hass.async_block_till_done()
-        hass.states.async_set("sensor.bedroom", "22.5", {"unit_of_measurement": "°C"})
-        hass.states.async_set("climate.fixture", "heat", {
+        if comfort:
+            from homeassistant.helpers import entity_registry as er
+
+            clock.start()
+            registry = er.async_get(hass)
+            for entity_id in (H, RH, WATER):
+                domain, name = entity_id.split(".")
+                item = registry.async_get_or_create(domain, "fixture", name, suggested_object_id=name)
+                assert item.entity_id == entity_id
+        report("sensor.bedroom", "22.5", {"unit_of_measurement": "°C"})
+        report("climate.fixture", "heat", {
             "current_temperature": 23.0, "target_temp_low": 21.5, "target_temp_high": 31})
-        hass.states.async_set(W, "cloudy", WARM if away or case == "mobile_refill" else COLD)
+        weather = WARM if away or case == "mobile_refill" else COLD
+        report(W, "cloudy", {"temperature": 10, "temperature_unit": "°C"} if comfort else weather)
         if manual:
             device(mode="manual_3", manual_gear=3, supported_features=1)
         else:
@@ -117,6 +157,22 @@ async def exercise(case):
         flow = hass.config_entries.flow
         form = await flow.async_init(DOMAIN, context={"source": SOURCE_USER})
         settings = SETTINGS if localized else SETTINGS | {"localized_entities": False}
+        if comfort:
+            percent(WATER, 20 if case == "return_low" else 60)
+            settings = settings | {"water_level_sensor": WATER}
+            if case == "water_learning":
+                settings["water_learning"] = True  # No room sensor or other new permission.
+            else:
+                percent(RH, 50)
+                settings["bedroom_humidity_sensor"] = RH
+                if case.startswith("home_"):
+                    settings["home_humidity_boost"] = True
+                if case.startswith("return_"):
+                    settings["humidity_return"] = True
+                if case in ("home_handoff", "return_eta", "return_deadline"):
+                    settings["away_manual_mode"] = True
+                if case == "home_handoff":
+                    settings.update(humidity_return=True, water_learning=True)
         if away:
             percent(RH, 46)
             settings = settings | {"bedroom_humidity_sensor": RH, "away_humidity_floor": 40}
@@ -210,7 +266,226 @@ async def exercise(case):
             assert calls == [40] and hass.states.get(H).attributes["humidity"] == 40, calls
             assert status().core.owner == 55
 
-        if case == "cold":
+        async def sample(minute, humidity, level=60):
+            offset[0] = minute * M
+            device()
+            percent(WATER, level)
+            if humidity is not None:
+                percent(RH, humidity)
+            await settle()
+            await hass.async_block_till_done()
+
+        async def eta(minute):
+            value = start + timedelta(minutes=minute)
+            control = entry.runtime_data.controls["return"]
+            await hass.services.async_call("datetime", "set_value", {
+                "entity_id": control.entity_id, "datetime": value.isoformat()}, blocking=True)
+            await hass.async_block_till_done()
+            assert hass.states.get(control.entity_id).attributes["timestamp"] == value.timestamp()
+
+        if case == "water_learning":
+            from custom_components.bedroom_heat.water_learning import learning_key
+
+            assert entry.data["water_learning_ids"] == [registry.async_get(k).id for k in (H, WATER)]
+            history = Store(hass, 1, learning_key(entry))
+
+            async def interval(start):
+                for minute in range(28):
+                    await sample(start + minute, None, 60 if minute < 3 else 50 if minute < 23 else 40)
+                await sample(start + 28, None, 100)  # A refill must not count as another sample.
+
+            await choose("humidifier_control", "仅记录")
+            await interval(0)
+            count = "water_samples" if localized else "耗水样本数"
+            assert hass.states.get(status().entity_id).attributes[count] == 1
+            assert await history.async_load() is None and not calls
+            await enable()
+            assert hass.states.get(status().entity_id).attributes[count] == 0
+            await interval(30)
+            await reload()
+            await settle()
+            attrs = hass.states.get(status().entity_id).attributes
+            if localized:
+                assert attrs["water_samples"] == 1, attrs
+                assert attrs["water_rates"]["manual_3"]["points_per_hour"] == 30, attrs
+            else:
+                assert attrs["耗水样本数"] == 1, attrs
+                assert attrs["各模式耗水"]["manual_3"]["百分点/小时"] == 30, attrs
+            assert (await history.async_load())["samples"] == {"manual_3": [[10, 1200]]}
+            await hass.config_entries.async_remove(entry.entry_id)
+            await hass.async_block_till_done()
+            assert await history.async_load() is None
+            assert not calls, calls
+        elif case.startswith("return_"):
+            switched = ["auto", 43]
+            restored = [*switched, 55, "manual_3"]
+            await enable()
+            if case != "return_deadline":
+                await eta(180)
+            assert not calls, calls
+            await press("departure")
+            if case == "return_eta":
+                assert calls == switched, calls
+                await eta(61)
+                assert calls == switched, calls
+                await eta(60)  # The ETA event itself must release the setback.
+                assert calls == restored, calls
+                assert entry.runtime_data.status._presence.state == "away"
+                await sample(1, 49, 20)
+                await reload()
+                await settle()
+                assert calls == restored, calls  # The same ETA stays released as water drops.
+                await sample(12, 49, 40)
+                await eta(15 * 60)  # Later return, valid on the following day.
+                assert calls == restored + switched, calls
+                await press("arrival")
+                assert calls == restored * 2, calls
+            elif case == "return_replaced":
+                from homeassistant.config_entries import SOURCE_RECONFIGURE
+
+                assert calls == [43] and status().core.owner == 55
+                registry.async_remove(H)
+                hass.states.async_remove(H)
+                other = registry.async_get_or_create("humidifier", "fixture", "new", suggested_object_id="fixture")
+                assert other.entity_id == H and other.id != entry.data["humidity_return_ids"][0]
+                device(humidity=43)
+                await sample(1, 49)
+                await press("arrival")
+                await choose("control", "暂停")
+                form = await flow.async_init(DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id})
+                result = await flow.async_configure(form["flow_id"], settings | {"humidity_return": False})
+                assert result.get("reason") == "reconfigure_successful", result.get("errors")
+                await loaded()
+                assert not entry.options.get("humidifier_control")
+                await enable()
+                await sample(2, 49)
+                assert calls == [43] and status().core.owner == 43, calls
+            elif case == "return_low":
+                assert calls == [43], calls
+                await eta(2)
+                await sample(1, 49, 20)
+                assert calls == [43], calls
+                await sample(2, 49, 20)
+                assert calls == [43, 55], calls
+            else:
+                assert entry.runtime_data.status._due(entry.runtime_data.status._presence.departed) is None
+                await sample(9, 49)
+                assert calls == switched, calls
+                await sample(10, 49)
+                assert calls == restored, calls
+        elif case.startswith("home_"):
+            if case == "home_override":
+                await choose("control", "自动")
+                await choose("humidifier_control", "仅记录")
+            else:
+                await enable()
+            await press("arrival")
+            await sample(0, 39)
+            await sample(9, 39)
+            assert not calls, calls
+            if case == "home_manual":
+                from homeassistant.core import Context
+
+                report(H, "on", {**hass.states.get(H).attributes, "current_humidity": 46},
+                       context=Context(user_id="fixture"))
+                await settle()
+                device(current_humidity=45)
+                await settle()
+            elif case == "home_cancel":
+                save = status()._save
+
+                async def empty_during_save():
+                    await save()
+                    if status().borrowed_speed:
+                        status()._save = save
+                        percent(WATER, 0)
+
+                status()._save = empty_during_save
+            elif case in ("home_replaced", "home_recover"):
+                if case == "home_recover":
+                    await sample(10, 39)
+                    assert status().borrowed_speed and calls == ["manual_4"]
+                registry.async_remove(WATER)
+                hass.states.async_remove(WATER)
+                item = registry.async_get_or_create("sensor", "fixture", "replacement",
+                                                    suggested_object_id="water_level")
+                assert item.entity_id == WATER and item.id != entry.data["home_humidity_boost_ids"][-1]
+            await sample(10, 39)
+            if case == "home_manual":
+                for minute in (18, 27, 36, 39, 46):
+                    await sample(minute, 39)
+                    assert not calls, calls
+                await sample(49, 39)
+                assert calls == ["manual_4"], calls
+            elif case == "home_recover":
+                from homeassistant.config_entries import SOURCE_RECONFIGURE
+
+                await sample(11, 50)
+                await reload()
+                await choose("control", "暂停")
+                form = await flow.async_init(DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id})
+                result = await flow.async_configure(form["flow_id"], settings | {"home_humidity_boost": False})
+                assert result.get("reason") == "reconfigure_successful", result.get("errors")
+                await loaded()
+                assert not status().borrowed_speed and calls == ["manual_4"], calls
+                assert not entry.options.get("humidifier_control")
+            elif case in ("home_cancel", "home_replaced"):
+                if case == "home_cancel":
+                    assert hass.states.get(WATER).state == "0"
+                await reload()
+                await settle()
+                assert not calls and not status().borrowed_speed, calls
+            elif case == "home_override":
+                await choose("control", "暂停")
+                await choose("humidifier_control", "自动")
+                await sample(20, 39)
+                assert not calls, calls
+                await choose("control", "自动")
+                for minute in (21, 26, 29):
+                    await sample(minute, 39)
+                    assert not calls, calls
+                await sample(31, 39)
+                assert calls == ["manual_4"], calls
+                device(mode="manual_2", manual_gear=2)
+                await settle()
+                await reload()
+                await sample(32, 50)
+                assert calls == ["manual_4"] and hass.states.get(H).attributes["mode"] == "manual_2"
+            else:
+                assert calls == ["manual_4"] and status().borrowed_speed, calls
+                if case == "home_boost":
+                    await sample(18, 39)
+                    await sample(24, 39)
+                    assert calls == ["manual_4"], calls
+                    await sample(25, 39)
+                    assert calls == ["manual_4", "manual_5"], calls
+                    await reload()
+                    await sample(26, 48)
+                    assert calls == ["manual_4", "manual_5", "manual_3"], calls
+                elif case == "home_weather":
+                    report(W, "cloudy", {"temperature": 999, "temperature_unit": "°C"})
+                    await sample(11, 39)
+                    assert calls == ["manual_4", "manual_3"], calls
+                elif case == "home_night":
+                    await sample(20, 39)
+                    await sample(29, 39)
+                    assert calls == ["manual_4"], calls
+                    await sample(30, 39)
+                    assert calls == ["manual_4", "manual_3"], calls
+                else:
+                    assert case == "home_handoff"
+                    await eta(180)
+                    await sample(11, 47)
+                    await press("departure")
+                    assert calls == ["manual_4", "manual_3", "auto", 43], calls
+                    assert status().core.mode.original == "manual_3"
+                    assert status().log[-1]["return_at"] == (start + timedelta(minutes=180)).isoformat()
+                    await sample(12, 47)  # Arrival must be strictly later than departure.
+                    await press("arrival")
+                    assert calls[-2:] == [55, "manual_3"], calls
+                assert not status().borrowed_speed
+                assert hass.states.get(H).attributes["manual_gear"] == 3
+        elif case == "cold":
             await cold()
         elif case == "owner":
             await cold()
@@ -624,6 +899,8 @@ async def exercise(case):
         else:
             raise ValueError(case)
     finally:
+        if comfort:
+            clock.stop()
         await hass.async_stop()
         loop.set_exception_handler(previous_handler)
     assert not errors, errors

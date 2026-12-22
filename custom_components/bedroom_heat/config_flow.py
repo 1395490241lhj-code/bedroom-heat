@@ -10,9 +10,9 @@ from .learning import MODES
 from .policy import PREHEAT_CAP, TARGET, setpoint, supports_targets
 from .preferences import DAYS, PRIORITIES, RANGES, Preferences
 from .thermostat import Grid, detect, device_attributes
-from .settings import DOMAIN, bindings, check_store, legacy_ready, pending
+from .settings import (DOMAIN, HUMIDITY_FEATURES, HUMIDITY_SENSORS, bindings, check_store,
+                       legacy_ready, pending)
 
-HUMIDITY_SENSORS = ("bedroom_humidity_sensor", "water_level_sensor")
 DOMAINS = {"thermostat": "climate", "bedroom_sensor": "sensor", "living_sensor": "sensor",
            "weather": "weather", "erv_switch": "switch", "humidifier": "humidifier",
            **dict.fromkeys(HUMIDITY_SENSORS, "sensor")}
@@ -43,7 +43,8 @@ def fields(new, localized=True):
         schema[required(key)] = selector.EntitySelector({"filter": {"domain": domain}})
     schema[vol.Optional("away_humidity_floor", default=40)] = HumidityFloorSelector(
         {"min": 1, "max": 94, "step": 1, "unit_of_measurement": "%", "mode": "box"})
-    schema[vol.Optional("away_manual_mode", default=False)] = ExplicitBooleanSelector()
+    for option in HUMIDITY_FEATURES:
+        schema[vol.Optional(option, default=False)] = ExplicitBooleanSelector()
     schema[vol.Optional("refill_notification", default=False)] = ExplicitBooleanSelector()
     schema[vol.Optional("refill_notify")] = selector.EntitySelector(
         {"filter": {"domain": "notify", "integration": "mobile_app"}})
@@ -55,25 +56,31 @@ def fields(new, localized=True):
     return vol.Schema(schema)
 
 
-def bind_manual_mode(hass, data, previous):
-    """Bind the opt-in to both registrations, even across the extra setpoint step."""
-    pending_ids = data.pop("away_manual_ids", None)
-    if data.get("away_manual_mode") is not True:
+def bind_humidity_feature(hass, data, previous, option, keys):
+    """Pin each permission separately, including across the extra setpoint step."""
+    legacy = option == "away_manual_mode"
+    id_key = "away_manual_ids" if legacy else f"{option}_ids"
+    pending_ids = data.pop(id_key, None)
+    if data.get(option) is not True:
         return None
-    if "bedroom_humidity_sensor" not in data:
+    if "bedroom_humidity_sensor" in keys and "bedroom_humidity_sensor" not in data:
         return "needs_bedroom_humidity"
+    if "water_level_sensor" in keys and "water_level_sensor" not in data:
+        return "needs_water_level"
     if "humidifier" not in data:
         return "needs_humidifier"
-    keys = ("humidifier", "bedroom_humidity_sensor")
     registry = entity_registry.async_get(hass)
-    ids = [getattr(registry.async_get(data[key]), "id", None) for key in keys]
-    if pending_ids is not None and pending_ids != ids:
-        return "manual_mode_changed"
-    if previous and previous.get("away_manual_mode") and (
-            previous.get("away_manual_ids") != ids or any(previous.get(key) != data[key] for key in keys)):
+    items = [registry.async_get(data[key]) for key in keys]
+    # The original away permission also supports YAML entities without a registry ID.
+    if not legacy and any(not item or item.disabled_by or not item.id for item in items):
+        return "humidity_registration_required"
+    ids = [item.id if item else None for item in items]
+    changed = previous and previous.get(option) and (
+        previous.get(id_key) != ids or any(previous.get(key) != data[key] for key in keys))
+    if changed or (pending_ids is not None and pending_ids != ids):
         # A suggested switch value is not permission to control a replacement.
-        return "manual_mode_changed"
-    data["away_manual_ids"] = ids
+        return "manual_mode_changed" if legacy else "humidity_binding_changed"
+    data[id_key] = ids
     return None
 
 
@@ -149,8 +156,9 @@ def validate(hass, data, previous=None):
         floor = data.get("away_humidity_floor", 40)
         if type(floor) not in (int, float) or not 1 <= floor <= 94 or floor != int(floor):
             errors["away_humidity_floor"] = "invalid_humidity_floor"
-    if problem := bind_manual_mode(hass, data, previous):
-        errors["away_manual_mode"] = problem
+    for option, keys in HUMIDITY_FEATURES.items():
+        if problem := bind_humidity_feature(hass, data, previous, option, keys):
+            errors[option] = problem
     if data.get("refill_notification") and "water_level_sensor" not in data:
         errors["refill_notification"] = "needs_water_level"
     if problem := bind_refill_phone(hass, data, previous):
@@ -236,9 +244,11 @@ class BedroomHeatFlow(ConfigFlow, domain=DOMAIN):
                     data["away_humidity_floor"] = int(data.get("away_humidity_floor", 40))
                 else:
                     data.pop("away_humidity_floor", None)
-                    data.pop("away_manual_mode", None)
                 if "water_level_sensor" not in data:
                     data.pop("refill_notification", None)
+                for option, keys in HUMIDITY_FEATURES.items():
+                    if not all(key in data for key in keys):
+                        data.pop(option, None)
                 prefs = Preferences.parse(options.get("preferences", {}), device_targets=True)
                 attrs = device_attributes(self.hass, self.hass.states.get(data["thermostat"]))
                 kind, grid = detect(attrs), Grid.from_attrs(attrs)
@@ -271,7 +281,9 @@ class BedroomHeatFlow(ConfigFlow, domain=DOMAIN):
             if not errors:
                 runtime = getattr(entry, "runtime_data", None)
                 status = runtime.status if runtime else None
-                if entry and (not status or not status.can_reconfigure() or pending(saved)):
+                humidity = runtime.humidifier_status if runtime else None
+                if entry and (not status or not status.can_reconfigure() or pending(saved)
+                              or (humidity and not humidity.can_reconfigure())):
                     errors["base"] = "busy"
                 elif data.get("reuse_helpers") and not legacy_ready(self.hass, migrating=True):
                     errors["base"] = "helpers"
@@ -282,7 +294,8 @@ class BedroomHeatFlow(ConfigFlow, domain=DOMAIN):
                 elif entry:
                     if bindings(data) != bindings(entry.data):
                         data["replace_bindings"] = bindings(entry.data)
-                    if data.get("humidifier") != entry.data.get("humidifier"):
+                    if (data.get("humidifier") != entry.data.get("humidifier")
+                            or (humidity and not humidity.controls_bound)):
                         options.pop("humidifier_control", None)  # A new or removed humidifier starts off.
                     return self.async_update_reload_and_abort(entry, data=data, options=options)
                 else:

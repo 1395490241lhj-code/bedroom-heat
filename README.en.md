@@ -73,16 +73,34 @@ For YAML use `learning_mode: observe` or `learning_mode: adaptive` at the sensor
 - **Ventilation** requires a switch the controller may operate. Night control may pause ventilation within the overlap between your configured window and 20:00–08:00. If a restart is unconfirmed, check the switch. A service call alone does not establish that ventilation has resumed.
 - **AI advice** is optional. Choose **Local only** to prevent AI Task requests. Pausing heat alone can still allow advice requests. Set up a structured-output AI Task entity separately for OpenAI, Claude or Gemini. If the preferred provider is unavailable, other configured providers may be tried. Review every available provider before enabling cloud advice. Requests can include local time, occupancy, readings, trends, weather, target ranges, fan and ventilation state. The integration does not add addresses, entity lists or credentials. The AI integration manages credentials and billing. Local rules handle invalid or missing answers.
 
-## Daytime water saving and refill reminders (unreleased)
+## Water saving, humidity boosts and refill reminders (unreleased)
 
-These options are not in the published `1.16.0b5` build. During setup or **Reconfigure**, choose a humidifier and a weather entity. Choose either or both sensors and the reminders you want. Leaving the fields empty keeps the existing cold-weather control.
+These features are not in the published `1.16.0b5` build. During UI setup or **Reconfigure**, choose a humidifier and a weather entity. Try **Record only** to check the readings and suggested changes. Set both heating and humidity control to **Automatic** to let the controller adjust the device.
 
-- **Bedroom humidity for away control** uses a separate room sensor. With the default 40% floor, a confirmed last departure that day and a room reading of at least 46% allow a higher target to drop to 43% between 08:00 and 17:00 local time. When the room reaches 43%, someone arrives or the window ends, the normal target resumes, subject to the owner's setting and the cold-weather cap.
-- **Allow a temporary switch to automatic mode while away** is off by default. Enable it with a bedroom humidity sensor on a compatible humidifier that reports its manual speed. For example, the controller can switch from speed 3 to automatic before lowering the target. Near the floor it restores the normal target and stays in automatic. On arrival or at 17:00 it confirms that target before restoring speed 3. Turning the unit off, changing its mode or adjusting its target ends the temporary control. The integration never powers it on or switches it out of sleep mode.
+Select a separate **Bedroom humidity** sensor to save water while everyone is away. With the default 40% floor, a confirmed last departure that day and a reading of at least 46% allow a higher target to drop to 43% between 08:00 and 17:00 local time by default. At 43% the normal target resumes, subject to the owner's setting and the cold-weather cap. An early arrival ends water saving immediately.
+
+The following options are independent and default to off on new installations and upgrades. The humidifier and tank sensor must be in Home Assistant’s entity registry. The first two options also require a registered bedroom humidity sensor.
+
+| Option | What happens when enabled |
+| --- | --- |
+| End water saving based on return time and tank level | If the tank is over 50% full, saving ends 60 minutes early. Above 20% and up to 50%, it ends 30 minutes early. If the reading is missing or at most 20%, saving ends at the expected return time. Saving ends by 22:00, or at 17:00 if no return time is available. |
+| Raise the speed when humidity is low at home | With someone home and the unit at manual speed 3, ten minutes below 45% can trigger speed 4. Another 15 minutes below 40% after speed 4 is confirmed can trigger speed 5. As humidity recovers, speed 5 drops to 4 at 43% and the unit returns to 3 at 48%. The cold-weather cap or the original target can end the boost sooner. No new increases before 08:00 or from 21:45 onward. Boosts end at 22:00. |
+| Learn water use by mode | Check the humidity status sensor for tank percentage points used per hour and sample counts by mode. **Record only** keeps new samples in memory. **Automatic** saves up to 24 completed intervals per mode locally. These estimates do not control the device or predict when the tank will run dry. |
+
+Return timing follows the heating schedule or a valid one-time return time. A change to the expected time updates the schedule. Only an actual arrival signal establishes that someone is home.
+
+**Check speed support.** A home boost requires fresh weather and room readings, water in the tank, and a device that reports its manual speed through `manual_gear` and supports `auto`, `manual_3` and `manual_4`. Speed 5 is optional. To save water from a manual speed, separately enable **Allow a temporary switch to automatic mode while away**. As humidity approaches the floor, the unit returns to the normal target but stays in automatic mode. At the end of the saving period the controller confirms the normal target before restoring the original speed.
+
+Turning the unit off, changing its mode or adjusting the target ends temporary control. The integration never powers it on or switches it out of sleep mode. Wait for the original speed and target to return before pausing or replacing a device. Turn off the affected options, save, then reconfigure and enable them for the replacement.
+
+If a device or sensor was already replaced during a temporary speed change, check the old unit manually. Once heating recovery is complete, select **Paused** and **Local only**. Use **Reconfigure** to turn off the affected options and correct the device selection. After saving, humidity control defaults to **Off** when a control binding was lost. Check the new readings before enabling it again.
+
+### Refill reminders
+
 - **Humidifier water level** takes a tank percentage. At 20% or less the humidity status shows a refill reminder. For a notification in Home Assistant, enable **Show refill notifications in Home Assistant** and set both controls to **Automatic**. A reading above 20% clears it.
 - **Phone for refill reminders** is optional and independent of the in-app reminder. After selecting the tank sensor, choose one Home Assistant Companion App notification entity. With both controls set to **Automatic**, the phone gets one alert at 20% or less and a second after 10 continuous minutes at 0%. A new cycle starts after two minutes above 20%. Delivery may use the cloud. Leave this field blank if you already use an automation to send refill alerts to your phone.
 
-Try **Record only** to check the readings and proposed targets first. Water supply, device capacity and the cold-weather cap can limit actual room humidity. See [automation values](docs/automation.md).
+Water supply, device capacity and the cold-weather cap can limit actual room humidity. See [automation values](docs/automation.md).
 
 ## Updates, migration and recovery
 

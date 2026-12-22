@@ -11,9 +11,9 @@ ROOT = Path(__file__).resolve().parent
 COMPONENT = ROOT / "custom_components" / "bedroom_heat"
 FILES = (
     "__init__.py", "boost.py", "button.py", "cold_policy.py", "config.py", "config_flow.py",
-    "controls.py", "datetime.py", "humidifier_control.py", "humidifier_core.py", "humidity_policy.py",
+    "controls.py", "datetime.py", "home_humidity.py", "humidifier_control.py", "humidifier_core.py", "humidity_policy.py",
     "learning.py", "night.py", "number.py", "observations.py", "policy.py", "preferences.py", "presence.py", "presentation.py",
-    "records.py", "refill.py", "select.py", "sensor.py", "settings.py", "thermostat.py", "manifest.json", "strings.json",
+    "records.py", "refill.py", "select.py", "sensor.py", "settings.py", "thermostat.py", "water_learning.py", "manifest.json", "strings.json",
     "translations/en.json", "translations/zh-Hans.json", "brand/icon.png", "brand/icon@2x.png",
 )
 ASSET = "bedroom_heat.zip"
@@ -76,7 +76,8 @@ def check_metadata(files):
         for step in ("user", "reconfigure"):
             keys = {"thermostat", "bedroom_sensor", "living_sensor", "weather", "erv_switch", "humidifier",
                     "bedroom_humidity_sensor", "away_humidity_floor", "away_manual_mode", "water_level_sensor", "refill_notification",
-                    "refill_notify", "preheat_cap", "localized_entities"}
+                    "home_humidity_boost", "humidity_return", "water_learning", "refill_notify",
+                    "preheat_cap", "localized_entities"}
             if step == "user":
                 keys.add("reuse_helpers")
             if set(config["step"][step]["data"]) != keys:

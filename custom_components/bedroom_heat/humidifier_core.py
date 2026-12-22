@@ -25,6 +25,7 @@ class Reading:
     high: int = 100
     restorable: tuple[str, ...] = ()  # Confirmed capabilities, never an inferred "auto".
     user_at: float | None = None
+    reported_at: float | None = None
 
     @property
     def valid_target(self):

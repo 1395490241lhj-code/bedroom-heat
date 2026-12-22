@@ -5,12 +5,14 @@
 从仓库根目录运行。该组测试使用 Python 自带的测试框架，替代 Home Assistant 的设备和服务接口。验证过的本地解释器是 Python 3.15。
 
 ```sh
-python3 -B -m unittest test_boost_review test_boost_thermostat test_learning test_thermostat test_preferences test_night test_night_control test_living_balance test_replay_balance test_entity_config test_config_entry test_preheat_target test_humidity_policy test_humidifier_core test_refill test_release
+python3 -B -m unittest test_boost_review test_boost_thermostat test_learning test_thermostat test_preferences test_night test_night_control test_living_balance test_replay_balance test_entity_config test_config_entry test_preheat_target test_humidity_policy test_humidifier_core test_humidity_comfort test_water_learning test_refill test_release
 ```
 
 这一步检查温度边界、持续偏热的证据、重新上报与过期、设备映射、手动接管、异步执行后的复核和回放。单独运行它无法确认 Home Assistant 是否能加载平台。
 
 启用离家临时切档时，`test_humidifier_core` 验证控制权、重启、迟到回读和超时。隔离 HA 的 `humidifier` 组用合成手动档设备验证离家、接近湿度下限、回家和 17:00 的调用顺序、冷天封顶、主动换档、关机和同名设备替换。`config` 组覆盖默认关闭、重配和授权绑定。
+
+用 `test_water_learning` 检查分档采样、补水回升、模式切换、异常下降、重启和样本保留上限。`test_humidity_comfort` 验证湿度阈值、档位回读、改期及水位分档。在隔离 HA 中使用合成的独立卧室湿度和水位读数，核对从三档到四档再到五档的连续计时、湿度回升时归还三档和夜间限制。改动预计到家时间时，分别检查水位跨过 20% 和 50% 的边界、实际提前到家和无预计时间时的 17:00 恢复。确认「仅记录」不发送指令，耗水样本不会直接触发调节或推送。另测升档期间更换传感器后可以撤销授权、同名新机不会沿用旧目标、移除集成后清理耗水样本。
 
 ## 可复现安装包
 
