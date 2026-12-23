@@ -4,7 +4,7 @@
 
 Bedroom Heat is a community integration for Home Assistant. It uses a separate bedroom sensor to control one heating thermostat when the bedroom and the main floor warm at different rates. A living room sensor, weather, ventilation, humidity control and AI advice are optional.
 
-**[1.16.0b5](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.16.0b5) is the current prerelease.** It fixes a problem where cold protection could hold the thermostat at its initial setting and block return preheating and night control.
+**[1.16.0b5](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.16.0b5) is the current prerelease.** It fixes a problem where cold protection could hold the thermostat at its initial setting and block return preheating and night control. The `1.16.0b6` code on `main` is an unreleased candidate. The links below point to the published version.
 
 ## Before you install
 
@@ -101,6 +101,20 @@ If a device or sensor was already replaced during a temporary speed change, chec
 - **Phone for refill reminders** is optional and independent of the in-app reminder. After selecting the tank sensor, choose one Home Assistant Companion App notification entity. With both controls set to **Automatic**, the phone gets one alert at 20% or less and a second after 10 continuous minutes at 0%. A new cycle starts after two minutes above 20%. Delivery may use the cloud. Leave this field blank if you already use an automation to send refill alerts to your phone.
 
 Water supply, device capacity and the cold-weather cap can limit actual room humidity. See [automation values](docs/automation.md).
+
+## Heating explained page (unreleased)
+
+This page is not in the published `1.16.0b5` build.
+
+**Heating explained** in the sidebar shows why the controller acts as it does. It is read-only. It has no control buttons and opening it changes nothing.
+
+- **Now** shows what is in control, what it is waiting for and when it decides next.
+- **Decisions** lists each night decision with the readings at that moment, the suggestion from the local rule or the AI, what the local limits changed and the setting that was sent. The chart shows how the bedroom, living room and wall temperatures responded. You can go back through earlier days.
+- **Return preheat** splits the lead time into its parts and lists the temperatures reached on recent returns.
+- **Rules** lists the times, temperatures and limits in effect, including your own preferences.
+- **Humidifier** appears when a humidifier is configured. It explains the current target, the cold-weather cap and water saving.
+
+The text follows each user's Home Assistant language, in English or Simplified Chinese. The sidebar title follows the system language. Reasons written by an AI stay in their original language. Everyone who can sign in to Home Assistant can open the page. Hide it by editing the sidebar if you do not need it. The chart uses Home Assistant history, so how far back it goes depends on your Recorder settings.
 
 ## Updates, migration and recovery
 

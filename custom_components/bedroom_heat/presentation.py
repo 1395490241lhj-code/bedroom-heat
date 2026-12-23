@@ -248,6 +248,7 @@ HUMIDITY_OPTIONS = [
     "boost_watch", "boost_up", "boost_active", "boost_down", "boost_end", "boost_blocked",
 ]
 
+LIMITED = "本地限制未采纳设定 · "  # night.guard() puts this before the reason of a proposal it changed.
 _TEMPERATURE = re.compile(r"(?P<degrees>-?[0-9]{1,3}(?:[.][0-9]+)?)°C")
 
 
@@ -298,6 +299,22 @@ def alert_message(message, translations):
     return " · ".join(lines)
 
 
+def night_reason(row, reason):
+    """Split a decision's reason into a local rule's code or a provider's own words."""
+    # A provider can use the same words as a local rule. Only interpret a
+    # replacement reason when the controller actually changed that text.
+    if row.get("source") == "ai" and (not row.get("raw") or row["raw"].get("reason") == reason):
+        return {"text": reason, "limited": False}
+    limited = reason.startswith(LIMITED)
+    reason = reason.removeprefix(LIMITED)
+    if limited and row.get("source") == "ai":
+        return {"text": reason, "limited": True}
+    template, threshold = _temperature(reason)
+    if not (code := VALUES["night_reason"].get(template)):
+        return {"text": reason, "limited": limited}
+    return {"code": code, "limited": limited, **({} if threshold is None else {"c": threshold})}
+
+
 def _night(row, out):
     proposal = row.get("proposal")
     if not proposal:
@@ -317,25 +334,15 @@ def _night(row, out):
             out["night_why"] = VALUES["night_why"].get(why, why)
     else:
         out["night_action"] = "unchanged"
-    reason = proposal["reason"]
-    # A provider can use the same words as a local rule. Only interpret a
-    # replacement reason when the controller actually changed that text.
-    if row.get("source") == "ai" and (not row.get("raw") or row["raw"].get("reason") == reason):
-        out["advice"] = reason
-        return
-    if reason.startswith("本地限制未采纳设定 · "):
+    reason = night_reason(row, proposal["reason"])
+    if reason["limited"]:
         out["night_limited"] = True
-        reason = reason.removeprefix("本地限制未采纳设定 · ")
-        if row.get("source") == "ai":
-            out["advice"] = reason
-            return
-    template, threshold = _temperature(reason)
-    if code := VALUES["night_reason"].get(template):
-        out["night_reason"] = code
-        if threshold is not None:
-            out["night_threshold_c"] = threshold
+    if "code" in reason:
+        out["night_reason"] = reason["code"]
+        if "c" in reason:
+            out["night_threshold_c"] = reason["c"]
     else:
-        out["advice"] = reason
+        out["advice"] = reason["text"]
 
 
 def heating_attributes(attributes, decision=None):

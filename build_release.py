@@ -11,9 +11,9 @@ ROOT = Path(__file__).resolve().parent
 COMPONENT = ROOT / "custom_components" / "bedroom_heat"
 FILES = (
     "__init__.py", "boost.py", "button.py", "cold_policy.py", "config.py", "config_flow.py",
-    "controls.py", "datetime.py", "home_humidity.py", "humidifier_control.py", "humidifier_core.py", "humidity_policy.py",
+    "controls.py", "datetime.py", "explain.py", "home_humidity.py", "humidifier_control.py", "humidifier_core.py", "humidity_policy.py",
     "learning.py", "night.py", "number.py", "observations.py", "policy.py", "preferences.py", "presence.py", "presentation.py",
-    "records.py", "refill.py", "select.py", "sensor.py", "settings.py", "thermostat.py", "water_learning.py", "manifest.json", "strings.json",
+    "records.py", "refill.py", "select.py", "sensor.py", "settings.py", "thermostat.py", "water_learning.py", "manifest.json", "panel.js", "strings.json",
     "translations/en.json", "translations/zh-Hans.json", "brand/icon.png", "brand/icon@2x.png",
 )
 ASSET = "bedroom_heat.zip"
@@ -30,6 +30,8 @@ def runtime_files():
             compile(data, name, "exec")
         elif name.endswith(".json"):
             json.loads(data)
+        elif name.endswith(".js"):
+            data.decode()
         else:
             side = 512 if "@2x" in name else 256
             if not data.startswith(b"\x89PNG\r\n\x1a\n") or data[16:24] != side.to_bytes(4, "big") * 2:

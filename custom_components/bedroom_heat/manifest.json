@@ -2,9 +2,13 @@
   "domain": "bedroom_heat",
   "name": "Bedroom Heat",
   "after_dependencies": [
+    "frontend",
+    "http",
     "input_button",
     "input_datetime",
-    "input_select"
+    "input_select",
+    "panel_custom",
+    "websocket_api"
   ],
   "categories": [
     "climate.thermostats_heating"
@@ -19,5 +23,5 @@
   "issue_tracker": "https://github.com/1395490241lhj-code/bedroom-heat/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "1.16.0b5"
+  "version": "1.16.0b6"
 }
