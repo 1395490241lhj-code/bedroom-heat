@@ -4,7 +4,7 @@
 
 Bedroom Heat is a community integration for Home Assistant. It uses a separate bedroom sensor to control one heating thermostat when the bedroom and the main floor warm at different rates. A living room sensor, weather, ventilation, humidity control and AI advice are optional.
 
-**[1.16.0b5](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.16.0b5) is the current prerelease.** It fixes a problem where cold protection could hold the thermostat at its initial setting and block return preheating and night control. The `1.16.0b6` code on `main` is an unreleased candidate. The links below point to the published version.
+**[1.16.0b6](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.16.0b6) is the current prerelease.** It adds a read-only [Heating explained page](#heating-explained-page) and optional [water saving, humidity boosts and refill reminders](#water-saving-humidity-boosts-and-refill-reminders). The boost and reminder options are off by default.
 
 ## Before you install
 
@@ -17,7 +17,7 @@ Bedroom Heat is a community integration for Home Assistant. It uses a separate b
 ## Installation
 
 1. On Home Assistant 2026.11 or newer, [open Bedroom Heat in Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration). On 2026.10.4 with HACS, [open the HACS repository](https://my.home-assistant.io/redirect/hacs_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration). If the redirect fails, add `https://github.com/1395490241lhj-code/bedroom-heat` as a custom integration repository.
-2. Enable prereleases if needed and select `1.16.0b5`. For a manual install, download the [ZIP](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b5/bedroom_heat.zip) and [SHA256SUMS](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b5/SHA256SUMS). Verify the file with `shasum -a 256 -c SHA256SUMS` from the download directory. Unpack the ZIP into `/config/custom_components/bedroom_heat/` so that `manifest.json` is directly inside that directory.
+2. Enable prereleases if needed and select `1.16.0b6`. For a manual install, download the [ZIP](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b6/bedroom_heat.zip) and [SHA256SUMS](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b6/SHA256SUMS). Verify the file with `shasum -a 256 -c SHA256SUMS` from the download directory. Unpack the ZIP into `/config/custom_components/bedroom_heat/` so that `manifest.json` is directly inside that directory.
 3. Restart Home Assistant when prompted, at a suitable maintenance time, and refresh the page. [Add the integration](https://my.home-assistant.io/redirect/config_flow_start/?domain=bedroom_heat) or go to **Settings → Devices & services → Add integration → Bedroom Heat**.
 4. Select the thermostat and bedroom sensor. Add the optional devices you use. A humidifier requires a weather entity. The return preheat ceiling can be set from 24 to 25.5 °C in 0.5 °C steps. Leave the legacy YAML option off on a new installation.
 
@@ -73,9 +73,9 @@ For YAML use `learning_mode: observe` or `learning_mode: adaptive` at the sensor
 - **Ventilation** requires a switch the controller may operate. Night control may pause ventilation within the overlap between your configured window and 20:00–08:00. If a restart is unconfirmed, check the switch. A service call alone does not establish that ventilation has resumed.
 - **AI advice** is optional. Choose **Local only** to prevent AI Task requests. Pausing heat alone can still allow advice requests. Set up a structured-output AI Task entity separately for OpenAI, Claude or Gemini. If the preferred provider is unavailable, other configured providers may be tried. Review every available provider before enabling cloud advice. Requests can include local time, occupancy, readings, trends, weather, target ranges, fan and ventilation state. The integration does not add addresses, entity lists or credentials. The AI integration manages credentials and billing. Local rules handle invalid or missing answers.
 
-## Water saving, humidity boosts and refill reminders (unreleased)
+## Water saving, humidity boosts and refill reminders
 
-These features are not in the published `1.16.0b5` build. During UI setup or **Reconfigure**, choose a humidifier and a weather entity. Try **Record only** to check the readings and suggested changes. Set both heating and humidity control to **Automatic** to let the controller adjust the device.
+Available from `1.16.0b6`. During UI setup or **Reconfigure**, choose a humidifier and a weather entity. Try **Record only** to check the readings and suggested changes. Set both heating and humidity control to **Automatic** to let the controller adjust the device.
 
 Select a separate **Bedroom humidity** sensor to save water while everyone is away. With the default 40% floor, a confirmed last departure that day and a reading of at least 46% allow a higher target to drop to 43% between 08:00 and 17:00 local time by default. At 43% the normal target resumes, subject to the owner's setting and the cold-weather cap. An early arrival ends water saving immediately.
 
@@ -102,11 +102,9 @@ If a device or sensor was already replaced during a temporary speed change, chec
 
 Water supply, device capacity and the cold-weather cap can limit actual room humidity. See [automation values](docs/automation.md).
 
-## Heating explained page (unreleased)
+## Heating explained page
 
-This page is not in the published `1.16.0b5` build.
-
-**Heating explained** in the sidebar shows why the controller acts as it does. It is read-only. It has no control buttons and opening it changes nothing.
+From `1.16.0b6`, **Heating explained** in the sidebar shows why the controller acts as it does. It is read-only. It has no control buttons and opening it changes nothing.
 
 - **Now** shows what is in control, what it is waiting for and when it decides next.
 - **Decisions** lists each night decision with the readings at that moment, the suggestion from the local rule or the AI, what the local limits changed and the setting that was sent. The chart shows how the bedroom, living room and wall temperatures responded. You can go back through earlier days.

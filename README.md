@@ -4,19 +4,19 @@
 
 一台墙上恒温器，两个升温速度不同的房间。Bedroom Heat 是 Home Assistant 的社区集成，使用卧室温度、墙温以及可选的客厅温度和天气，在离家、回家和夜间安排制热。
 
-**当前测试版 [1.16.0b5](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.16.0b5) 已发布。** 本版修复了临时加热长时间停在原设定、阻碍回家预热和夜间调温的问题。`main` 上的 `1.16.0b6` 是未发布候选版，下方安装链接仍指向已发布版。
+**当前测试版 [1.16.0b6](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.16.0b6) 已发布。** 本版新增只读的[温控说明页](#温控说明页)，以及可选的[离家节水、居家补湿和补水提醒](#加湿器节水居家补湿和提醒)。补湿和提醒选项默认关闭。
 
 新装默认「暂停」和「仅本地」。选择「自动」后，集成可以操作真实设备。安装或更新前请备份 Home Assistant，并确认没有其他自动化同时接管恒温器。
 
 <!-- ha-marketplace:exclude-start -->
 ## 安装
 
-[**① 在 Marketplace 打开 Bedroom Heat**](https://my.home-assistant.io/redirect/marketplace_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration) · [旧版 HACS 入口](https://my.home-assistant.io/redirect/hacs_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration) · [下载测试版 ZIP](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b5/bedroom_heat.zip)
+[**① 在 Marketplace 打开 Bedroom Heat**](https://my.home-assistant.io/redirect/marketplace_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration) · [旧版 HACS 入口](https://my.home-assistant.io/redirect/hacs_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration) · [下载测试版 ZIP](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b6/bedroom_heat.zip)
 
 - **HA 2026.11 及以上** 使用内置 [Marketplace](https://www.home-assistant.io/integrations/marketplace/)。点上方入口，按提示连接 GitHub、添加并确认安装。如果跳转未成功，在「设置 → Marketplace → 从链接添加」填入 `https://github.com/1395490241lhj-code/bedroom-heat`，类型选「集成」。
 - **HA 2026.10.4** 使用已有的 HACS。点「旧版 HACS 入口」，或按 [HACS 自定义仓库说明](https://www.hacs.xyz/docs/faq/custom_repositories/) 添加相同地址，类型选 Integration，再下载。
-- **选择 `1.16.0b5`**。如果商店未显示该版本，请在对应仓库的设备页启用预发布选项。
-- **手动安装** 时，下载上面的 ZIP 和 [SHA-256 校验文件](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b5/SHA256SUMS)，在下载目录运行 `shasum -a 256 -c SHA256SUMS`。校验通过后，将 ZIP 里的文件解压到 `/config/custom_components/bedroom_heat/` 下，确认该目录直接包含 `manifest.json`。不要把它解压到配置根目录。
+- **选择 `1.16.0b6`**。如果商店未显示该版本，请在对应仓库的设备页启用预发布选项。
+- **手动安装** 时，下载上面的 ZIP 和 [SHA-256 校验文件](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b6/SHA256SUMS)，在下载目录运行 `shasum -a 256 -c SHA256SUMS`。校验通过后，将 ZIP 里的文件解压到 `/config/custom_components/bedroom_heat/` 下，确认该目录直接包含 `manifest.json`。不要把它解压到配置根目录。
 - 如 HA 提示重启，请在合适的时间重启，随后刷新页面。安装新版本前先阅读 [更新与回退说明](docs/installation.md)。
 
 <!-- ha-marketplace:exclude-end -->
@@ -91,9 +91,9 @@
 
 更多细节见 [控制逻辑、局限与扩展](docs/control.md)，包括客厅持续偏热时的处理、低温保护、新风恢复和加湿器冷天封顶。
 
-## 加湿器节水、居家补湿和提醒（开发中）
+## 加湿器节水、居家补湿和提醒
 
-以下功能尚未包含在已发布的 `1.16.0b5` 中。首次图形配置或「重新配置」时，先选加湿器和天气。建议先用「仅记录」核对读数和建议。要让设备执行调节，请把温控和加湿器调节都设为「自动」。
+从 `1.16.0b6` 起提供。首次图形配置或「重新配置」时，先选加湿器和天气。建议先用「仅记录」核对读数和建议。要让设备执行调节，请把温控和加湿器调节都设为「自动」。
 
 选择独立的**卧室湿度**传感器即可启用离家节水。以默认下限 40% 为例，当天确认全家离家后，默认在 08:00–17:00 之间实测达到 46% 时，将较高的目标降到 43%。实测降至 43% 时恢复常规目标，仍受主人设定和冷天上限约束。有人提前回家会立即结束节水。
 
@@ -125,11 +125,9 @@
 - 预热只在本地预计启动前最多 5 分钟内询问是否提前启动。单个提供商预热超时 8 秒，夜间超时 20 秒。云端都失败时按本地策略运行。
 - 夜间提示可能包含本地时间、居住状态、温度与趋势、天气、目标范围、风档和新风状态。不会主动拼接地址、实体列表或凭据。请按自己的数据共享和用量偏好选择服务。
 
-## 温控说明页（开发中）
+## 温控说明页
 
-> 已发布的 `1.16.0b5` 不含此功能。
-
-侧边栏的「温控说明」用来查看温控为什么这样调。页面只读，没有控制按钮，打开它不会改变任何设定。
+从 `1.16.0b6` 起，侧边栏的「温控说明」用来查看温控为什么这样调。页面只读，没有控制按钮，打开它不会改变任何设定。
 
 - **现在** 显示此刻由谁控制、正在等什么、下次何时判断。
 - **逐次判断** 列出每次夜间决策：当时的读数、本地规则或 AI 的建议、本地限制改了什么、最后发给恒温器的设定。温度曲线显示卧室、客厅和墙上温度随后的变化，可以往前翻。

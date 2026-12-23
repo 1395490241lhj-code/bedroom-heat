@@ -2,9 +2,9 @@
 
 [简体中文指南](../README.md) · [English guide](../README.en.md)
 
-新建图形配置默认开启「使用可翻译的实体状态」。升级旧条目或保留纯 YAML 配置时，原始值默认不变。以下离家节水、居家补湿和耗水学习字段尚未包含在 `1.16.0b5` 中。
+新建图形配置默认开启「使用可翻译的实体状态」。升级旧条目或保留纯 YAML 配置时，原始值默认不变。以下离家节水、居家补湿和耗水学习字段从 `1.16.0b6` 起提供。
 
-New UI entries enable **Translate entity states** by default. Existing entries and pure YAML installations keep legacy values on upgrade. The water saving, humidity boost and water use fields below are not in `1.16.0b5`.
+New UI entries enable **Translate entity states** by default. Existing entries and pure YAML installations keep legacy values on upgrade. The water saving, humidity boost and water use fields below are available from `1.16.0b6`.
 
 ## 先检查实际值 · Check the raw state first
 
