@@ -17,6 +17,7 @@ CHECKS = {
     "arrival": ["test_arrival_ha.py", "--scratch", "/evidence/ha-fixture"],
     "cold": ["test_cold_ha.py"],
     "humidifier": ["test_humidifier_ha.py"],
+    "panel": ["test_panel_ha.py"],
 }
 
 

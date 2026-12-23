@@ -67,7 +67,7 @@ jobs:
         run: |
           python3 -B build_release.py --output dist
           docker pull "$HA_IMAGE"
-          python3 -B verify_ha.py --image "$HA_IMAGE" --package dist/bedroom_heat.zip --only unit startup config humidifier
+          python3 -B verify_ha.py --image "$HA_IMAGE" --package dist/bedroom_heat.zip --only unit startup config humidifier panel
 
   publish:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'

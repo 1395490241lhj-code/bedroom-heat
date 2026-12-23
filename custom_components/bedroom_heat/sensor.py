@@ -63,14 +63,16 @@ async def async_setup_platform(hass, config, async_add_entities, discovery_info=
         raise ValueError("Bedroom Heat already configured. Use either YAML or one config entry.")
     prefs = Preferences.parse(config.get("preferences", {}), device_targets=True)
     hass.data[DOMAIN] = "yaml"
-    async_add_entities([HeatingStatus(
+    status = HeatingStatus(
         thermostat=config["thermostat"], bedroom_sensor=config["bedroom_sensor"],
         thermostat_type=config.get("thermostat_type", "range"),
         learning_mode=config.get("learning_mode", "standard"),
         learning_generation=config.get("learning_generation", 0),
         living_sensor=config.get("living_sensor"), weather=config.get("weather"),
         erv_switch=config.get("erv_switch"), prefs=prefs, localized=config.get("localized_entities", False),
-    )])
+    )
+    async_add_entities([status])
+    await _explain(hass, status)
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -99,6 +101,19 @@ async def async_setup_entry(hass, entry, async_add_entities):
         if config.get("bedroom_humidity_sensor"):
             status._humidity_changed = runtime.humidifier_status.schedule
         async_add_entities([runtime.humidifier_status])
+    if await _explain(hass, status, runtime.humidifier_status):
+        from .explain import async_unregister
+        entry.async_on_unload(partial(async_unregister, hass))
+
+
+async def _explain(hass, status, humidifier=None):
+    """Add the page that explains decisions. Heating must keep working without it."""
+    try:
+        from .explain import async_register
+        return await async_register(hass, status, version=VERSION, humidifier=humidifier)
+    except Exception:
+        _LOGGER.exception("The page that explains heating decisions is unavailable")
+        return False
 
 
 class HeatingStatus(SensorEntity):

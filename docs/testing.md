@@ -5,7 +5,7 @@
 从仓库根目录运行。该组测试使用 Python 自带的测试框架，替代 Home Assistant 的设备和服务接口。验证过的本地解释器是 Python 3.15。
 
 ```sh
-python3 -B -m unittest test_boost_review test_boost_thermostat test_learning test_thermostat test_preferences test_night test_night_control test_living_balance test_replay_balance test_entity_config test_config_entry test_preheat_target test_humidity_policy test_humidifier_core test_humidity_comfort test_water_learning test_refill test_release
+python3 -B -m unittest test_boost_review test_boost_thermostat test_learning test_thermostat test_preferences test_night test_night_control test_living_balance test_replay_balance test_entity_config test_config_entry test_preheat_target test_humidity_policy test_humidifier_core test_humidity_comfort test_water_learning test_refill test_explain test_release
 ```
 
 这一步检查温度边界、持续偏热的证据、重新上报与过期、设备映射、手动接管、异步执行后的复核和回放。单独运行它无法确认 Home Assistant 是否能加载平台。
@@ -16,13 +16,13 @@ python3 -B -m unittest test_boost_review test_boost_thermostat test_learning tes
 
 ## 可复现安装包
 
-从仓库根目录执行以下命令。脚本只读取指定的集成文件，检查 Python、JSON、翻译、图标、清单和 ZIP 内容。ZIP 根目录直接包含 `manifest.json`。Marketplace 和 HACS 从所选版本的组件目录安装，ZIP 用于手动下载。两条路径应交付相同的文件。
+从仓库根目录执行以下命令。脚本只读取指定的集成文件，检查 Python、JSON、翻译、图标、页面脚本、清单和 ZIP 内容。ZIP 根目录直接包含 `manifest.json`。Marketplace 和 HACS 从所选版本的组件目录安装，ZIP 用于手动下载。两条路径应交付相同的文件。
 
 ```sh
 mkdir -p dist
 git archive --format=zip --prefix=bedroom-heat/ -o dist/source.zip HEAD
-python3 -B build_release.py --version 1.16.0b5 --source-archive dist/source.zip
-(cd dist/1.16.0b5 && shasum -a 256 -c SHA256SUMS)
+python3 -B build_release.py --version 1.16.0b6 --source-archive dist/source.zip
+(cd dist/1.16.0b6 && shasum -a 256 -c SHA256SUMS)
 ```
 
 同一目录只允许重复生成完全相同的 ZIP 和校验值。构建已提交版本时传入 Git 源码归档，脚本会核对集成目录的全部文件，防止商店多装或少装。开发期间可省略源码归档并通过 `--output` 指定单独的目录。
@@ -34,7 +34,7 @@ python3 -B build_release.py --version 1.16.0b5 --source-archive dist/source.zip
 先在本机准备好与目标系统对应的 Home Assistant Docker 镜像。从 `docker image ls` 中选取本地名称、标签或镜像 ID。以下命令使用 shell 变量 `HA_IMAGE` 指定该镜像。
 
 ```sh
-python3 -B verify_ha.py --image "${HA_IMAGE}" --package dist/1.16.0b5/bedroom_heat.zip --source-archive dist/source.zip
+python3 -B verify_ha.py --image "${HA_IMAGE}" --package dist/1.16.0b6/bedroom_heat.zip --source-archive dist/source.zip
 python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 ```
 
@@ -49,10 +49,11 @@ python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 | `arrival` | 第一人到家、状态交接、客厅连续上报和卧室达标时收热 |
 | `cold` | 低温保护、读数失效、手动操作、设备断开与恢复 |
 | `humidifier` | 在原值和翻译模式下分别验证冷天封顶、手动优先、回读、仅记录、模式、离线、重载、°F 天气、设备范围、卸载、定期存盘，以及离家降档、提前恢复、湿度断报、站内提醒和撤销、手机两档提醒与重载去重、推送阻塞期间恢复湿度和卸载。使用合成手机注册和模拟通知服务，不向真实设备发消息 |
+| `panel` | 温控说明页的加载、中英文标题、夜间决策与离家行程的说明、单设定设备、重载后只保留一个页面、停用和移除，以及页面注册失败或地址被占用时温控照常运行 |
 
 [运行脚本](../verify_ha.py) 将组件、测试、示例、研究脚本及可选的 Git 源码归档打包后通过标准输入传给容器。Docker 使用 `--pull never`、`--network none` 和 `--rm`。`/config`、`/src`、`/tmp` 与 `/evidence` 都在容器内存中。它不挂载家庭目录，不使用生产密钥，退出后不保留容器内的文件。
 
-完整流程使用 HA `2026.11.3`，其中 Marketplace 验证使用该版本的内部接口。测试 HA `2026.10.4` 时跳过尚不存在的 Marketplace，使用 `--only unit startup config arrival cold`。配置流测试通过 HA 的流管理器提交合成数据。测试不连接 GitHub、真实设备或云模型，不能替代用户在真实界面的安装确认。
+完整流程使用 HA `2026.11.3`，其中 Marketplace 验证使用该版本的内部接口。测试 HA `2026.10.4` 时跳过尚不存在的 Marketplace，使用 `--only unit startup config arrival cold humidifier panel`。配置流测试通过 HA 的流管理器提交合成数据。测试不连接 GitHub、真实设备或云模型，不能替代用户在真实界面的安装确认。
 
 历史基线 1.14.0b1 在 Home Assistant `2027.1.0.dev202612010222` 上的完整检查覆盖 332 项单元测试、启动与重启、20 个到家与均衡场景及 21 个低温场景。其他版本请用目标镜像复测。离线运行时，Analytics 或 Marketplace 可能报告联网初始化失败。请逐项检查组结果、退出码和异常来源。平台加载异常、断言失败、超时和未完成的场景都需要排查。
 
@@ -65,6 +66,12 @@ python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 `config` 组的 `native_precision` 用模拟的原生 `ClimateEntity` 和 HA 自带的温控服务，核对设备步长与回读精度不同时的可选温度、离家及到家回读，并验证手动温度被取整时的让出。另一个用例 `fine_grid` 检查直接提供精确状态的设备仍可用 0.25°C。
 
 在隔离的 HA 中运行 `config` 组可验证控件默认值、系统语言更改、状态回读、重配时的控制权检查、YAML 混合迁移及自定义 ID。该组模拟不含显示选项的旧条目。验证跨版本升级时，另用原版安装包创建带行程的合成实例，保留该实例的配置与存储，替换完整组件目录后启动候选版，核对行程、学习次数、ID 与设备调用次数。不要将真实家庭配置复制到测试目录。
+
+## 温控说明页
+
+`test_explain` 核对预热提前量各部分与控制器的结果一致、决策与原因代码、跨夏令时的时段，以及文字表的中英文条目和占位符。它还检查页面脚本只发出读取请求。`panel` 组在隔离的 HA 中确认读取页面前后控制器状态不变。
+
+自动检查不能代替查看版面。修改 [panel.js](../custom_components/bedroom_heat/panel.js) 后，用合成数据在独立的 HA 中打开页面，分别查看中文和英文、浅色和深色，以及约 390 像素宽的手机版面。
 
 ## 升温学习验收
 

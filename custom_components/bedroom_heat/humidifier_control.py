@@ -107,6 +107,7 @@ class HumidifierStatus(SensorEntity):
         self._floor = entry.data.get("away_humidity_floor", 40)
         self._mode_entity = mode_entity  # The 温控模式 entity ID.
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Bedroom Heat")
+        self.latest = None  # The evaluation on display, free of any language. None while switched off.
         self._attr_native_value = "off" if self._localized else "关闭"
         self._attr_extra_state_attributes = {} if self._localized else {"提示": []}
         self._lock = asyncio.Lock()
@@ -451,6 +452,7 @@ class HumidifierStatus(SensorEntity):
         now = self._now()
         setting, window, offset = self._settings()
         if setting == "关闭":
+            self.latest = None
             self._learning_mode = None
             self._boost_writable = False
             self._boost = self._boost.reset_timer()
@@ -616,9 +618,15 @@ class HumidifierStatus(SensorEntity):
         hold = self.core.hold_until
         until = None if hold is None else dt_util.as_local(dt_util.utc_from_timestamp(hold)).isoformat(
             timespec="minutes")
+        code = "offline" if decision.reason == "unavailable" else decision.reason
+        if not writable and (value is not None or decision.mode):
+            code = "record_only"
+        if row["water_status"] == "low":
+            code = "refill"
+        self.latest = row | {"code": code, "floor": self._floor if self._room else None,
+                             "boost_speed": self._boost.gear if self._boost.active else None, "low_water": LOW_LEVEL}
         if self._localized:
-            state = "offline" if decision.reason == "unavailable" else decision.reason
-            self._attr_native_value = "record_only" if not writable and (value is not None or decision.mode) else state
+            self._attr_native_value = code
             warnings = {"below_floor": "low_cap", "blocked_above_cap": "above_cap", "gave_up": "retry_limit"}
             self._attr_extra_state_attributes = {
                 "cap": cap, "cap_reason": cap_reason, "owner_target": row["owner"], "target": row["target"],
@@ -644,8 +652,6 @@ class HumidifierStatus(SensorEntity):
             if self._water:
                 self._attr_extra_state_attributes.update(
                     water_level=row["water_level"], water_status=row["water_status"])
-                if row["water_status"] == "low":
-                    self._attr_native_value = "refill"
             self.async_write_ha_state()
             return
         label = LABELS.get(decision.reason, decision.reason)

@@ -163,6 +163,22 @@
 
 「加湿器调节状态」显示样本数和每个模式的总下降量除以总时长。例如三档两小时内从 80% 降到 70%，该区间平均每小时下降 5 个百分点。这个读数不等于每小时耗水的升数。统计结果不参与节水、升档或补水提醒，也不预测水箱何时用尽。首次启用时没有样本属正常现象。
 
+## 温控说明页
+
+侧边栏的「温控说明」由 `bedroom_heat/explain` 只读命令和一个自带的网页组件构成。命令只读取控制器已有的状态和决策记录，不写入设备、不改变计时、不保存数据。页面注册失败时只记录日志，温控照常运行。
+
+| 内容 | 来源 |
+| --- | --- |
+| 当前控制方、下次判断时间 | 控制器内存中的行程、低温保护、夜间会话和偏好 |
+| 夜间决策 | `bedroom_heat.night` 中已保存的记录，按本地规则的顺序说明建议与最终设定的差别 |
+| 预热提前量 | 与调度使用同一组分档、温降和天气规则，各部分相加等于控制器的提前量 |
+| 温度曲线 | Home Assistant 的历史记录。Recorder 未收录或已清理的时段没有曲线 |
+| 加湿器 | 「加湿器调节状态」最近一次评估 |
+
+旧决策按记录中当时的卧室目标说明，不套用后来改过的偏好。设定已回读只表示恒温器接受了指令，页面不会据此声称压缩机在运行。
+
+页面地址是 `/bedroom-heat-explain`。如果这个地址已被你自己的仪表盘占用，集成会保留你的仪表盘，不添加此页。停用或移除集成时，页面随之移除。
+
 ## 开发入口
 
 | 改动方向 | 代码 | 验证入口 |
@@ -170,6 +186,7 @@
 | 恒温器类型和设备步长 | [thermostat.py](../custom_components/bedroom_heat/thermostat.py) | [设备读写与恢复](../test_thermostat.py) |
 | 升温速度和预计回家的启动时间 | [learning.py](../custom_components/bedroom_heat/learning.py) | [预测核对与调度](../test_learning.py) |
 | 双语状态、操作值和旧记录显示 | [presentation.py](../custom_components/bedroom_heat/presentation.py)、[settings.py](../custom_components/bedroom_heat/settings.py) | [中英文契约](../test_localization.py)、[配置与切换](../verify_config_flow.py) |
+| 温控说明页 | [explain.py](../custom_components/bedroom_heat/explain.py)、[panel.js](../custom_components/bedroom_heat/panel.js) | [说明与文字表](../test_explain.py)、[加载、重载与移除](../test_panel_ha.py) |
 | 时间段、温度阈值、提示与趋势 | [night.py](../custom_components/bedroom_heat/night.py) | [夜间规则](../test_night.py)、[持续偏热](../test_living_balance.py) |
 | 上报、调度、设备写入和恢复 | [sensor.py](../custom_components/bedroom_heat/sensor.py) | [夜间控制](../test_night_control.py)、[控制权冲突](../test_control_races.py) |
 | 预热、到家、低温保护 | [policy.py](../custom_components/bedroom_heat/policy.py)、[presence.py](../custom_components/bedroom_heat/presence.py)、[boost.py](../custom_components/bedroom_heat/boost.py) | [到家与均衡](../test_arrival_ha.py)、[低温场景](../test_cold_ha.py) |
