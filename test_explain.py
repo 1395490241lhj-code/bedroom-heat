@@ -273,6 +273,30 @@ class SnapshotTests(BoostControllerFixture):
         self.assertNotRegex(json.dumps(shown, ensure_ascii=False), CHINESE)
         self.assertIsNone(shown["humidity"])
 
+    async def test_the_page_uses_the_range_in_force_and_says_why_it_moved(self):
+        self.prepare()
+        c = self.c
+        self.assertIsNone(self.ask()["range"])
+        c._prefs = Preferences.parse({"sleep_low": 21, "sleep_high": 22.5, "cold_line": -5, "cold_add": 1})
+        weather = [(2.0, 0.0), (2.0, -6.0)]
+
+        async def read(now, until):
+            return weather.pop(0)
+        c._night_weather = read
+        numbers = lambda page: [page["rules"][key] for key in ("room_low", "room_high", "evening_cold", "erv_below")]
+        expected = {"usual": [21, 22.5], "cold": [22, 23.5], "line": -5, "coldest": 0, "active": False}
+        await self.decide()
+        page = self.ask()
+        self.assertEqual((numbers(page), page["range"]), ([21, 22.5, 20, 20.5], expected))
+        self.f.now += 1800
+        self.unit(25)
+        self.f.state(sensor.ROOM, "20.8", unit_of_measurement="°C")
+        await self.decide()
+        page = self.ask()
+        self.assertEqual((numbers(page), page["range"]), ([22, 23.5, 21, 21.5], expected | {"coldest": -6, "active": True}))
+        # Each decision keeps the range it was made with.
+        self.assertEqual([(d["seen"]["low"], d["seen"]["high"]) for d in page["decisions"]], [(21, 22.5), (22, 23.5)])
+
     async def test_a_manual_change_shows_when_control_returns(self):
         self.prepare()
         await self.report(target_temp_low=23.0)
@@ -327,6 +351,7 @@ class RuleTests(unittest.TestCase):
         rules = explain.rules(CUSTOM, 24.5)
         self.assertEqual([rules[key] for key in ("room_low", "room_high", "evening_cold", "living_limit", "bedroom_limit")],
                          [21, 22.5, 20, 23.5, 24.3])
+        self.assertEqual([explain.rules(prefs)["erv_below"] for prefs in (DEFAULTS, CUSTOM)], [21.5, 20.5])
         self.assertEqual([rules[key] for key in ("start", "switch", "wake", "first", "second", "manual")],
                          ["21:05", "01:15", "09:15", "bedroom", "living_room", 45])
         self.assertEqual([rules[key] for key in ("away", "home", "comfort", "preheat_max")], [20, 23, 22, 24.5])

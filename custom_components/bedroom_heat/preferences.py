@@ -1,6 +1,6 @@
 """Validated per-controller heating preferences. No device or Home Assistant dependencies."""
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 import re
 
@@ -12,6 +12,8 @@ RANGES = {
     "home": (22.5, 25.5, 0.5),
     "sleep_low": (20, 24.5, 0.5),
     "sleep_high": (20.5, 25, 0.5),
+    "cold_line": (-20, 10, 0.5),
+    "cold_add": (0, 1, 0.5),
     "living_limit": (20, 25, 0.1),
     "bedroom_limit": (20, 25.2, 0.1),
     "manual_minutes": (30, 180, 5),
@@ -47,6 +49,8 @@ class Preferences:
     home: float = 24.0
     sleep_low: float = 22.0
     sleep_high: float = 23.0
+    cold_line: float = 0.0  # Outside temperature. A night at or below it is cold.
+    cold_add: float = 0.0  # Added to both edges of the bedroom range on a cold night. 0: off.
     living_limit: float = 25.0
     bedroom_limit: float = 25.2
     manual_minutes: int = 30
@@ -93,7 +97,20 @@ class Preferences:
     def as_dict(self):
         data = asdict(self)
         data["returns"] = {day: value for day, value in zip(DAYS, self.returns) if value is not None}
+        for key in ("cold_line", "cold_add"):
+            if data[key] == getattr(DEFAULTS, key):
+                del data[key]  # 1.16.0b6 rejects keys it does not know. Unused settings must not block a downgrade.
         return data
+
+    def tonight(self, coldest):
+        """These preferences with the bedroom range in force after this lowest outside temperature.
+
+        None means unknown and keeps the usual range. Both edges move together, up to the highest upper edge.
+        """
+        if coldest is None or coldest > self.cold_line:
+            return self
+        add = min(self.cold_add, RANGES["sleep_high"][1] - self.sleep_high)
+        return replace(self, sleep_low=self.sleep_low + add, sleep_high=self.sleep_high + add)
 
     @property
     def comfort(self):
@@ -103,6 +120,11 @@ class Preferences:
     @property
     def evening_cold(self):
         return self.sleep_low - 1
+
+    @property
+    def erv_below(self):
+        """The fresh-air unit may only be switched off while the bedroom is colder than this."""
+        return self.sleep_low - 0.5
 
     def window(self, local):
         """Most recent local start and the following switch and wake instants."""

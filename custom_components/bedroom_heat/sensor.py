@@ -177,6 +177,7 @@ class HeatingStatus(SensorEntity):
         self._night_erv_stop = None
         self._night_erv_aired = None
         self._night_hot = False
+        self._night_low = None  # (start of the night, lowest outside temperature seen or forecast)
         self._living_heat = night.LivingHeat(prefs)
         self._preheat_raised = None
 
@@ -350,6 +351,11 @@ class HeatingStatus(SensorEntity):
                     if night.ACTUATE and (stop := self._night_stopped()) and stop["owner"] and night.in_window(
                         self._night_clock() + timedelta(seconds=self._hold_until(stop) - now), self._prefs) else {}),
                  **self._forecast, **self._records.attributes(now, room, stamp)}
+        if span := self._cold_range():
+            attrs.update(zip(("卧室目标下限_°C", "卧室目标上限_°C"), span["cold" if span["active"] else "usual"]))
+            attrs["卧室目标依据"] = "冷夜" if span["active"] else "平时"
+            if span["coldest"] is not None:
+                attrs["今晚最低气温_°C"] = span["coldest"]
         low, warm = self._cold.thresholds
         attrs.update({"居住状态": LABELS[self._presence.state], "卧室低温启动线_°C": low,
                       "卧室回温结束线_°C": warm})
@@ -648,7 +654,7 @@ class HeatingStatus(SensorEntity):
         return self._living_heat.target(
             now, evening=night.living_first(local, self._prefs), room=room, living=self._fresh_living(now),
             wall=unit.attributes.get("current_temperature"), low=unit.attributes.get("target_temp_low"),
-            high=unit.attributes.get("target_temp_high"), retry=retry, grid=grid)
+            high=unit.attributes.get("target_temp_high"), retry=retry, prefs=self._tonight(local), grid=grid)
 
     def _room(self, now):
         value, stamp = self._room_report()
@@ -1157,6 +1163,35 @@ class HeatingStatus(SensorEntity):
     def _night_clock():
         return dt_util.now()
 
+    def _coldest(self, local):
+        """Lowest outside temperature of this night so far, measured or forecast until wake-up. None: unknown.
+
+        It can only fall, so a cold night stays cold until wake-up. The stored decisions carry it across a restart.
+        """
+        if not night.in_window(local, self._prefs):
+            return None
+        key = night.window_start(local, self._prefs).timestamp()
+        seen = [self._night.coldest(key), self._night_low[1] if self._night_low and self._night_low[0] == key else None]
+        return min((value for value in seen if value is not None), default=None)
+
+    def _tonight(self, local=None):
+        """The preferences with the bedroom range in force. Every rule that uses the range reads it here."""
+        return self._prefs.tonight(self._coldest(local or self._night_clock()))
+
+    def _cold_range(self):
+        """The usual and the cold-night range for the status and the page. None: a cold night changes nothing."""
+        cold = self._prefs.tonight(self._prefs.cold_line)
+        if cold == self._prefs:
+            return None
+        coldest = self._coldest(self._night_clock())
+        return {"usual": [self._prefs.sleep_low, self._prefs.sleep_high], "cold": [cold.sleep_low, cold.sleep_high],
+                "line": self._prefs.cold_line, "coldest": coldest, "active": self._prefs.tonight(coldest) == cold}
+
+    def _room_warm(self, now, prefs):
+        """True for a fresh bedroom reading at or above the upper edge in force."""
+        room, stamp = self._room_report()
+        return room is not None and 0 <= now - stamp <= night.FRESH and room >= prefs.sleep_high
+
     @callback
     def _night_tick(self, _now):
         """Decide once per half hour. The model is asked on its own task, outside the control lock."""
@@ -1185,12 +1220,13 @@ class HeatingStatus(SensorEntity):
 
         The stop then does not wait for the next half hour. It is the local rule, so no model is asked.
         """
+        prefs = self._tonight(local)
         room, room_at = self._room_report()
         fresh = room is not None and room_at is not None and 0 <= now - room_at <= night.FRESH
-        hot = fresh and room >= self._prefs.sleep_high
-        if not fresh or room < self._prefs.sleep_high - night.BAND:
+        hot = fresh and room >= prefs.sleep_high
+        if not fresh or room < prefs.sleep_high - night.BAND:
             self._night_hot = False  # Armed again only once the bedroom has clearly cooled.
-        if not night.ACTUATE or not fresh or room < self._prefs.sleep_low:
+        if not night.ACTUATE or not fresh or room < prefs.sleep_low:
             return False
         unit = self._unit()
         if (self._presence.state == "away" or not unit or unit.state != "heat"
@@ -1246,16 +1282,20 @@ class HeatingStatus(SensorEntity):
             return
         room, room_at = self._room_report()
         living, living_at = self._temperature(self._living) if self._living else (None, None)
-        if not ask and not balance and (room is None or room < self._prefs.sleep_high):
-            return  # A local stop became unnecessary before the scheduled task started.
         outside, outside_low = ((None, None) if balance else
                                 await self._night_weather(now, now + night.minutes_to_wake(local, self._prefs) * 60))
+        # Kept before the model is asked: the advice, the limits and the recorded row use one range.
+        seen = [v for v in (self._coldest(local), outside, outside_low) if setpoint(v) is not None]
+        self._night_low = (night.window_start(local, self._prefs).timestamp(), min(seen, default=None))
+        prefs = self._tonight(local)
+        if not ask and not balance and (room is None or room < prefs.sleep_high):
+            return  # A local stop became unnecessary: the task started late, or this night turned out to be cold.
         low, high = unit.attributes["target_temp_low"], unit.attributes["target_temp_high"]
         inputs = night.snapshot(
             now, local, room=room, room_at=room_at, wall=unit.attributes.get("current_temperature"),
             low=low, high=high, fan=unit.attributes.get("fan_mode"), living=living, living_at=living_at,
             outside=outside, presence=self._presence.state, outside_low=outside_low,
-            erv=self._night_erv_state(), prefs=self._prefs)
+            erv=self._night_erv_state(), prefs=prefs)
         if inputs is None:
             return
         fans = night.allowed_fans(unit.attributes.get("fan_modes")) if climate.can_set_fan(unit.attributes) else []
@@ -1266,7 +1306,7 @@ class HeatingStatus(SensorEntity):
         instructions = None
         if entities:
             language = self.hass.config.language if self._localized else "zh-Hans"
-            instructions = night.prompt(inputs, self._night.history(now), erv, self._prefs, language=language,
+            instructions = night.prompt(inputs, self._night.history(now), erv, prefs, language=language,
                                         grid=grid, fan_control=bool(fans))
         proposal = entity = None
         error = "无可用回答" if entities else None
@@ -1291,15 +1331,14 @@ class HeatingStatus(SensorEntity):
                 # The early stop asks for the setpoint only.
                 proposal, source = {"setpoint": float(low), "fan": inputs["fan"], "reason": "本地规则"}, "local"
             elif proposal is None:
-                proposal = night.fallback(inputs, self._night.drop(now, inputs["bedroom_c"]), fans,
-                                          self._prefs, grid=grid)
+                proposal = night.fallback(inputs, self._night.drop(now, inputs["bedroom_c"]), fans, prefs, grid=grid)
                 source = "local"
             raw = proposal
             proposal, applied, why = await self._night_apply(local, inputs, proposal, fans, grid, balance=balance)
             # The stop of this warm spell counts only once it was written or already in place.
             # A reading inside the hysteresis band leaves the mark as it is: _night_over clears it.
             settled = applied or why == "无需改动"
-            if inputs["bedroom_c"] >= self._prefs.sleep_high:
+            if inputs["bedroom_c"] >= prefs.sleep_high:
                 self._night_hot = settled
             proposal = {key: value for key, value in proposal.items() if key != "erv"}
             if erv:
@@ -1363,7 +1402,7 @@ class HeatingStatus(SensorEntity):
             room, room_at = self._room_report()
             if room is None or room_at is None or not 0 <= now - room_at <= night.FRESH:
                 return state, False
-            wanted = night.erv_guard(asked, state=state, record=record, room=room, now=now)
+            wanted = night.erv_guard(asked, state=state, record=record, room=room, now=now, prefs=self._tonight(local))
             if wanted == state:
                 return state, False
             if record:
@@ -1456,9 +1495,10 @@ class HeatingStatus(SensorEntity):
         await self._night_erv_send(record, now, state)
 
     def _night_erv_cold(self, now):
-        """True while a fresh bedroom reading is below the goal: the only time the unit may be switched off."""
+        """True while a fresh bedroom reading is below the fresh-air line: the unit may only be switched off then."""
         room, room_at = self._room_report()
-        return room is not None and room_at is not None and 0 <= now - room_at <= night.FRESH and room < night.ERV_BELOW
+        return (room is not None and room_at is not None and 0 <= now - room_at <= night.FRESH
+                and room < self._tonight().erv_below)
 
     async def _night_erv_send(self, record, now, state):
         if not self._erv_switch:
@@ -1744,7 +1784,8 @@ class HeatingStatus(SensorEntity):
             fans = [mode for mode in fans if mode in offered]
             final = night.guard(proposal, low=low, high=high, fan=fan, wall=inputs["wall_c"], fans=fans,
                                 living=living, room=inputs["bedroom_c"],
-                                evening=night.living_first(local, self._prefs), prefs=self._prefs, grid=grid)
+                                evening=night.living_first(local, self._prefs), prefs=self._tonight(local),
+                                took_boost=bool(session and session.get("took_boost")), grid=grid)
             target = self._balance_target(unit, now, self._night_clock())
             if balance and target is None:
                 return proposal, False, "收热条件已变化"
@@ -1774,7 +1815,10 @@ class HeatingStatus(SensorEntity):
             if not self._same_phase(local) and all(session["now"][k] != v for k, v in changes.items()):
                 return final, False, "夜间时段或优先房间已变化"
             if "low" in changes and session["now"]["low"] == low and not session["ending"]:
-                reason = "收热条件已变化" if target is not None else "客厅已达阻升线，取消上调"
+                prefs = self._tonight(local)
+                reason = ("收热条件已变化" if target is not None else
+                          f"卧室已到 {prefs.sleep_high:g}°C · 取消上调" if self._room_warm(self._now(), prefs) else
+                          "客厅已达阻升线，取消上调")
                 final = final | {"setpoint": low, "reason": reason}
                 return final, "fan" in changes, None if "fan" in changes else "无需改动"
             return final, True, None
@@ -1916,17 +1960,18 @@ class HeatingStatus(SensorEntity):
                     del session["writes"][field]
                     await self._save()
                     continue
-            # A fresh high living-room reading also vetoes a pending raise or a retry.
+            # A fresh high living-room or bedroom reading also vetoes a pending raise or a retry.
             # Restoration is a separate operation and must still give the owner's settings back.
             if not ending and field == "low":
                 latest = self._now()
                 living = self._fresh_living(latest)
-                veto_raise = (session["now"]["low"] > current["low"] and living is not None
-                              and living >= night.living_limit(night.living_first(clock, self._prefs), self._prefs))
+                veto_raise = session["now"]["low"] > current["low"] and (
+                    self._room_warm(latest, self._tonight(clock)) or living is not None
+                    and living >= night.living_limit(night.living_first(clock, self._prefs), self._prefs))
                 if session.get("took_boost") and session["now"]["low"] > current["low"]:
                     room, stamp = self._room_report()
                     wall = setpoint(fresh.attributes.get("current_temperature"))
-                    if (room is None or not 0 <= latest - stamp <= night.FRESH or room >= self._prefs.sleep_high
+                    if (room is None or not 0 <= latest - stamp <= night.FRESH
                             or self.hass.states.get(self._bedroom_sensor).attributes.get("restored")
                             or wall is None or not 5 <= wall <= night.WALL_LIMIT
                             or (self._living and (living is None

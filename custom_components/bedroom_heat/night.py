@@ -6,6 +6,7 @@ Temperatures are degrees Celsius. Times are epoch seconds unless a name says loc
 from datetime import datetime
 from math import ceil, isfinite
 
+from .cold_policy import THRESHOLDS
 from .preferences import DEFAULTS
 from .thermostat import Grid
 
@@ -13,7 +14,7 @@ ACTUATE = True  # False records the proposals only and writes nothing to the the
 ERV_END_HOUR = 8
 ERV_START_HOUR = 20  # The fresh-air unit is left alone through cooking and dinner.
 DEADBAND = 1.0  # The thermostat starts heating about this far below its setpoint and stops at the setpoint.
-ERV_BELOW = 21.5  # The fresh-air unit may only be switched off while the bedroom is colder than this.
+BOOST_LINE = THRESHOLDS["home"][0] + 0.5  # Lowest forced-heat line after a takeover: no new boost starts that night.
 LOW_MIN, LOW_MAX = 22.5, 25.5
 DEFAULT_GRID = Grid()
 WALL_LIMIT = 26.0  # Above this wall reading the setpoint is not raised.
@@ -80,12 +81,16 @@ class LivingHeat:
             self.since, self.limit, self.served = stamp, limit, False
         self.last = stamp
 
-    def target(self, now, *, evening, room, living, wall, low, high, retry=False, grid=DEFAULT_GRID):
-        """One stop per hot spell, only while the bedroom has reached its comfort band."""
+    def target(self, now, *, evening, room, living, wall, low, high, retry=False, prefs=None, grid=DEFAULT_GRID):
+        """One stop per hot spell, only while the bedroom has reached its comfort band.
+
+        prefs carries the bedroom range in force, when it differs from the usual one.
+        """
+        prefs = prefs or self.prefs
         if ((self.served and not retry) or self.last is None or self.evening != evening
                 or not all(_number(v) for v in (now, room, living, wall, low, high))
                 or not 0 <= now - self.last <= FRESH or self.last - self.since < LIVING_HOT_SECONDS
-                or living < self.limit or not self.prefs.sleep_low <= room < self.prefs.sleep_high
+                or living < self.limit or not prefs.sleep_low <= room < prefs.sleep_high
                 or not grid.accepts(low) or not LOW_MIN <= wall < low <= min(LOW_MAX, high)):
             return None
         target = rest_level(wall, grid)
@@ -168,31 +173,33 @@ def validate(data, high, fans, erv=False, *, grid=DEFAULT_GRID):
     return answer | {"erv": data["erv"]} if erv else answer
 
 
-def erv_guard(asked, *, state, record, room, now):
+def erv_guard(asked, *, state, record, room, now, prefs=DEFAULTS):
     """The fresh-air state for the next half hour: "on" or "off".
 
     state is what the unit reports. record is None until night control has turned it off this
     night, then {"want", "since"}: the state it last chose and when. Night control turns the
-    unit off only while the bedroom is below the goal, for at most ERV_OFF_MAX in one stretch,
-    and only turns back on what it turned off itself.
+    unit off only while the bedroom is below prefs.erv_below, for at most ERV_OFF_MAX in one
+    stretch, and only turns back on what it turned off itself.
     """
     if record is None:
-        return "off" if asked == "off" and state == "on" and room < ERV_BELOW else state
+        return "off" if asked == "off" and state == "on" and room < prefs.erv_below else state
     held = now - record["since"]
     if record["want"] == "off":
-        stay = asked == "off" and held < ERV_OFF_MAX - 60 and room < ERV_BELOW + BAND
+        stay = asked == "off" and held < ERV_OFF_MAX - 60 and room < prefs.erv_below + BAND
     else:
-        stay = not (asked == "off" and held >= ERV_AIR - 60 and room < ERV_BELOW)
+        stay = not (asked == "off" and held >= ERV_AIR - 60 and room < prefs.erv_below)
     return record["want"] if stay else "on" if record["want"] == "off" else "off"
 
 
-def guard(proposal, *, low, high, fan, wall, fans, living=None, room=None, evening=False, prefs=DEFAULTS, grid=DEFAULT_GRID):
+def guard(proposal, *, low, high, fan, wall, fans, living=None, room=None, evening=False, prefs=DEFAULTS,
+          took_boost=False, grid=DEFAULT_GRID):
     """Clamp a validated proposal to what may be written now. Unchanged values mean no write.
 
     The evening flag indicates living-room priority, regardless of clock time.
     Above the bedroom band, use rest_level. Below the active heating threshold,
     request heat_level where possible. Otherwise allow one step or a direct move
     to either level. The active living-room limit and wall limit veto raises.
+    took_boost keeps the active heating threshold at BOOST_LINE or higher.
     """
     setpoint, wanted, reason = proposal["setpoint"], proposal["fan"], proposal["reason"]
     known = _number(wall)
@@ -207,7 +214,7 @@ def guard(proposal, *, low, high, fan, wall, fans, living=None, room=None, eveni
         bottom = min(low - grid.step, rest_level(wall, grid)) if known else low - grid.step
         bottom = max(bottom_limit, bottom)
         setpoint = min(max(setpoint, bottom), max(top, low))
-        line = prefs.evening_cold if evening else prefs.sleep_low
+        line = max(prefs.evening_cold if evening else prefs.sleep_low, BOOST_LINE if took_boost else 0)
         warm = _number(living) and living >= living_limit(evening, prefs)
         # In the evening a warm main floor leaves the choice to the model: it may also go down.
         lifted = (_number(room) and room < line and known and setpoint < min(heat_level(wall, grid), top)
@@ -386,7 +393,7 @@ def prompt(inputs, history, erv=False, prefs=DEFAULTS, *, language="zh-Hans", gr
             "Fresh air: erv is the energy-recovery ventilator. It brings in outdoor air through a heat "
             "exchanger, so it costs some heat and it keeps the air from getting stale. Its effect on the "
             "bedroom temperature is not measured here. You may answer erv=off only while the bedroom is "
-            f"below {ERV_BELOW} C; locally it is turned back on after 90 minutes off and then runs at "
+            f"below {prefs.erv_below} C; locally it is turned back on after 90 minutes off and then runs at "
             "least 30 minutes, and it is restored at wake-up. Prefer changing one lever at a time so the "
             "earlier rows show what helped. Answer erv=on when in doubt.",
         ] if erv else []),
@@ -472,6 +479,16 @@ class NightLog:
                          **{key: inputs[key] for key in ("outside_c", "living_c") if _number(inputs.get(key))},
                          **({"erv": inputs["erv"]} if "erv" in inputs else {})})
         return rows
+
+    def coldest(self, since):
+        """Lowest outside temperature, measured or forecast, in the decisions since this time. None: unknown."""
+        seen = []
+        for item in reversed(self.decisions):
+            if item["at"] < since:
+                break
+            inputs = item.get("inputs") or {}
+            seen += [v for v in (inputs.get("outside_c"), inputs.get("outside_low_until_wake_c")) if _number(v)]
+        return min(seen, default=None)
 
     def drop(self, now, room):
         """How far the bedroom fell since the decision about an hour ago, or None."""

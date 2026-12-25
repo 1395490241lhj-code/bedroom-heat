@@ -35,7 +35,7 @@ def rules(prefs=DEFAULTS, preheat_cap=policy.PREHEAT_CAP):
         "first": prefs.first_priority, "second": prefs.second_priority,
         "deadband": night.DEADBAND, "set_min": night.LOW_MIN, "set_max": night.LOW_MAX, "wall_limit": night.WALL_LIMIT,
         "interval": night.INTERVAL // 60, "manual": prefs.manual_minutes,
-        "erv_below": night.ERV_BELOW, "erv_from": f"{night.ERV_START_HOUR:02}:00", "erv_until": f"{night.ERV_END_HOUR:02}:00",
+        "erv_below": prefs.erv_below, "erv_from": f"{night.ERV_START_HOUR:02}:00", "erv_until": f"{night.ERV_END_HOUR:02}:00",
         "erv_off": night.ERV_OFF_MAX // 60, "erv_air": night.ERV_AIR // 60,
         "away": prefs.away, "home": prefs.home, "comfort": prefs.comfort, "preheat_max": preheat_cap,
         "cold": {key: list(pair) for key, pair in cold_policy.THRESHOLDS.items()}, "cold_max": cold_policy.CAP,
@@ -238,7 +238,8 @@ def snapshot(c, now, local, day=None, *, version, humidifier=None):
     shown = chosen(items, day, local, c._prefs)
     done = sorted((run(item) for item in c._records.completed), key=lambda item: item["end"] or 0)
     return {
-        "version": version, "now": now, "rules": rules(c._prefs, c._preheat_cap), "live": _live(c, now, local),
+        "version": version, "now": now, "rules": rules(c._tonight(local), c._preheat_cap), "range": c._cold_range(),
+        "live": _live(c, now, local),
         "entities": {"thermostat": c._thermostat, "bedroom": c._bedroom_sensor, "living": c._living_sensor,
                      "erv": c._erv_switch, "status": c.entity_id, "mode": c._mode,
                      "humidity": humidifier.entity_id if humidifier else None},

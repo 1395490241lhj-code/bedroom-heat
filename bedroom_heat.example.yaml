@@ -57,6 +57,10 @@ sensor:
     #   home: 23.0
     #   sleep_low: 21.0
     #   sleep_high: 22.5
+    #   # Optional starting in 1.16.0b7. When the lowest outside temperature of the night is at or below
+    #   # cold_line, cold_add is added to both sleep values until wake-up. 0 is off. Needs a weather entity.
+    #   cold_line: -5.0
+    #   cold_add: 0.5
     #   living_limit: 24.5
     #   bedroom_limit: 25.0
     #   manual_minutes: 45

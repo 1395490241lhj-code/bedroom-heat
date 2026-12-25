@@ -8,7 +8,7 @@ from .config import vol
 from .humidity_policy import percent_reading
 from .learning import MODES
 from .policy import PREHEAT_CAP, TARGET, setpoint, supports_targets
-from .preferences import DAYS, PRIORITIES, RANGES, Preferences
+from .preferences import DAYS, DEFAULTS, PRIORITIES, RANGES, Preferences
 from .thermostat import Grid, detect, device_attributes
 from .settings import (DOMAIN, HUMIDITY_FEATURES, HUMIDITY_SENSORS, bindings, check_store,
                        legacy_ready, pending)
@@ -367,7 +367,7 @@ class HouseholdOptions(OptionsFlowWithReload):
 
     async def async_step_comfort(self, user_input=None):
         entry = self.config_entry
-        values = {key: self._draft[key] for key in RANGES}
+        values = {key: self._draft.get(key, getattr(DEFAULTS, key)) for key in RANGES}
         mode, generation = self._learning
         reset = False
         error = None

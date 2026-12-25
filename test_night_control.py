@@ -546,6 +546,51 @@ class NightControlTests(BoostControllerFixture):
         await self.tick(180, room=22.2)
         self.assertEqual(self.commands(), sent + [("set_temperature", 24.0, 30)])
 
+    async def test_a_low_band_keeps_a_backstop_after_night_control_took_over_a_boost(self):
+        """No new boost starts in this session, so forced heat has to begin above the protection it replaced."""
+        for hour, priority in ((18, "living_room"), (22, "bedroom")):
+            with self.subTest(priority=priority):
+                self.setUp()
+                self.c._prefs = sensor.Preferences.parse({"sleep_low": 20, "sleep_high": 22})
+                await self.late_arrival_boost()
+                await self.decide()
+                await self.report(target_temp_low=25)
+                self.assertTrue(self.c._night_session["took_boost"])
+                self.f.now = at(hour, 5, day=3)
+                self.unit(25, wall=24)
+                self.living(23.8)
+                self.f.state(sensor.ROOM, "20.8", unit_of_measurement="°C")
+                self.answer = {"setpoint": 23, "fan": "auto", "reason": "fixture"}
+                row = await self.decide()
+                self.assertEqual(row["inputs"]["priority"], priority)
+                self.assertEqual((row["proposal"]["setpoint"], row["proposal"]["reason"]),
+                                 (25, "卧室低于 21°C · 设定提到能启动加热的温度"))
+
+    async def test_a_raise_is_not_repeated_once_the_bedroom_reached_the_upper_edge(self):
+        self.unit(24, wall=23.8)
+        self.f.state(sensor.ROOM, "22.8", unit_of_measurement="°C")
+        self.answer = {"setpoint": 25, "fan": "auto", "reason": "fixture"}
+        await self.decide()
+        self.assertEqual(self.commands(), [RAISE])
+        await self.tick(121, room=23.0)  # The first command was not read back. The bedroom warmed meanwhile.
+        self.assertEqual(self.commands(), [RAISE])
+        self.assertEqual((self.c._night_session["writes"], self.c._night_session["now"]["low"]), ({}, 24))
+
+    async def test_a_raise_is_not_sent_when_the_bedroom_reached_the_upper_edge_during_the_answer(self):
+        self.unit(24, wall=23.8)
+        self.f.state(sensor.ROOM, "22.8", unit_of_measurement="°C")
+        self.answer = {"setpoint": 25, "fan": "auto", "reason": "fixture"}
+
+        def warmed(domain, *args, **kwargs):
+            if domain == "ai_task":
+                self.f.state(sensor.ROOM, "23.0", unit_of_measurement="°C")
+            return self.reply(domain, *args, **kwargs)
+        self.f.calls.side_effect = warmed
+        row = await self.decide()
+        self.assertEqual(self.commands(), [])
+        self.assertEqual((row["applied"], row["proposal"]["setpoint"], row["proposal"]["reason"]),
+                         (False, 24, "卧室已到 23°C · 取消上调"))
+
     async def test_late_arrival_respects_evening_living_limit_then_resumes_when_cool(self):
         await self.late_arrival_boost(living=25)
         self.assertFalse((await self.decide())["applied"])
@@ -691,6 +736,190 @@ class NightControlTests(BoostControllerFixture):
         self.unit(25.5, wall=24.5)
         self.f.state(sensor.ROOM, str(room), unit_of_measurement="°C")
         self.living_report(living)
+
+    def cold_night(self, outside=2.0, low=-6.0, **settings):
+        """The usual range is 22 to 23. At -5 or colder it is 23 to 24."""
+        self.c._prefs = sensor.Preferences.parse({"cold_line": -5, "cold_add": 1} | settings)
+        self.c._night_weather = AsyncMock(return_value=(outside, low))
+
+    def room(self, value):
+        self.f.state(sensor.ROOM, str(value), unit_of_measurement="°C")
+
+    def edges(self):
+        prefs = self.c._tonight()
+        return prefs.sleep_low, prefs.sleep_high
+
+    async def early_stop(self):
+        self.c._night_tick(None)
+        await self.drain()
+
+    async def test_a_cold_forecast_moves_the_range_for_the_same_decision_and_the_whole_night(self):
+        self.cold_night()
+        self.unit(24, wall=23.8)
+        self.room(22.6)
+        self.answer = {"setpoint": 24, "fan": "auto", "reason": "fixture"}
+        self.assertEqual(self.edges(), (22, 23))
+        row = await self.decide()
+        self.assertEqual((row["inputs"]["sleep_low_c"], row["inputs"]["sleep_high_c"]), (23, 24))
+        self.assertEqual((row["proposal"]["setpoint"], row["proposal"]["reason"]),
+                         (25, "卧室低于 23°C · 设定提到能启动加热的温度"))
+        for weather in ((3.0, 1.0), (None, None)):  # A milder forecast and a lost weather service change nothing.
+            self.c._night_weather.return_value = weather
+            await self.tick(1800, room=22.6)
+            await self.decide()
+            self.assertEqual(self.edges(), (23, 24))
+        self.c._night_low = None  # A restart: the stored decisions still know.
+        self.c._night = sensor.night.NightLog(self.c._night.store_fields())
+        self.f.now = at(7, 59, day=3)
+        self.assertEqual(self.edges(), (23, 24))
+
+    async def test_last_nights_lowest_temperature_does_not_carry_over(self):
+        self.cold_night(start="21:30", wake="06:15")
+        await self.decide()
+        self.assertEqual(self.c._night_low, (at(21, 30), -6.0))
+        for hour, minute, expected in ((6, 14, (23, 24)), (6, 15, (22, 23)), (12, 0, (22, 23)), (21, 30, (22, 23))):
+            with self.subTest(hour=hour, minute=minute):
+                self.f.now = at(hour, minute, day=3)
+                self.assertEqual(self.edges(), expected)
+        self.f.now = at(22, day=3)
+        self.unit()
+        self.room(22.6)
+        self.c._night_weather.return_value = (3.0, 1.0)
+        row = await self.decide()
+        self.assertNotIn("sleep_low_c", row["inputs"])
+        self.assertEqual((self.c._night_low, self.edges()), ((at(21, 30, day=3), 1.0), (22, 23)))
+
+    async def test_measured_cold_counts_and_missing_or_milder_weather_keeps_the_usual_range(self):
+        for outside, low, expected in ((-5.0, None, (23, 24)), (None, -5.0, (23, 24)), (-4.9, -4.5, (22, 23)),
+                                       (None, None, (22, 23))):
+            with self.subTest(outside=outside, low=low):
+                self.setUp()
+                self.cold_night(outside, low)
+                row = await self.decide()
+                self.assertEqual(self.edges(), expected)
+                self.assertEqual("sleep_low_c" in row["inputs"], expected == (23, 24))
+
+    async def test_the_model_and_every_check_during_its_answer_use_the_same_range(self):
+        self.cold_night()
+        during = []
+
+        def reply(domain, service, data, **kw):
+            during.append((self.edges(), "between 23.0 and 24.0 C" in data["instructions"]))
+            return self.reply(domain, service, data, **kw)
+        self.f.calls.side_effect = lambda domain, *args, **kw: reply(domain, *args, **kw) if domain == "ai_task" else None
+        await self.decide()
+        self.assertEqual(during, [((23, 24), True)])
+
+    async def test_the_local_rule_uses_the_range_of_a_cold_night(self):
+        for low, fan in ((-6.0, "medium"), (1.0, "low")):
+            with self.subTest(low=low):
+                self.setUp()
+                self.cold_night(low=low)
+                self.room(22.4)
+                self.c._ai_entities = lambda preferred: []
+                self.assertEqual((await self.decide())["proposal"]["fan"], fan)
+
+    async def test_the_early_stop_waits_for_the_upper_edge_of_a_cold_night(self):
+        self.cold_night()
+        self.unit(25, wall=23.8)
+        self.room(23.4)
+        self.answer = {"setpoint": 25, "fan": "auto", "reason": "fixture"}
+        self.assertEqual((await self.decide())["why"], "无需改动")
+        await self.tick(660, room=23.4)
+        await self.early_stop()
+        self.assertEqual(self.c._night_weather.await_count, 1)  # Nothing to stop yet, so no extra evaluation either.
+        self.assertEqual(self.commands(), [])
+        await self.tick(60, room=24.0)
+        await self.early_stop()
+        self.assertEqual(self.commands(), [("set_temperature", 23.5, 30)])
+
+    async def test_a_reading_inside_the_cold_range_does_not_use_up_the_early_stop(self):
+        self.cold_night()
+        self.unit(25, wall=23.8)
+        self.room(23.4)
+        self.answer = {"setpoint": 25, "fan": "auto", "reason": "fixture"}
+        await self.decide()
+        await self.tick(660, room=24.0)
+        await self.early_stop()
+        self.assertEqual(self.commands(), [("set_temperature", 23.5, 30)])
+
+    async def test_weather_read_for_an_early_stop_can_make_it_unnecessary(self):
+        for low, stops in ((-6.0, []), (1.0, [("set_temperature", 23.5, 30)])):
+            with self.subTest(low=low):
+                self.setUp()
+                self.cold_night(low=low)
+                self.unit(25, wall=23.8)
+                self.room(23.4)
+                await self.c._night_cycle(self.f.now, self.c._night_clock(), ask=False)
+                self.assertEqual(self.commands(), stops)
+                self.assertEqual(len(self.c._night.decisions), len(stops))
+                # What it saw still counts, although it recorded no decision and the forecast turned milder.
+                self.c._night_weather.return_value = (3.0, 2.0)
+                await self.tick(1800, room=23.4)
+                await self.decide()
+                self.assertEqual(self.edges(), (22, 23) if stops else (23, 24))
+
+    async def test_fresh_air_is_cut_below_the_line_of_a_cold_night(self):
+        for low, room, switched in ((-6.0, 22.4, ["turn_off"]), (-6.0, 22.5, []), (1.0, 22.4, []),
+                                    (1.0, 21.4, ["turn_off"])):
+            with self.subTest(low=low, room=room):
+                self.setUp()
+                self.cold_night(low=low)
+                self.f.state(sensor.ERV, "on")
+                self.room(room)
+                self.answer = {"setpoint": 24.5, "fan": "auto", "erv": "off", "reason": "fixture"}
+                await self.decide()
+                self.assertEqual([call.args[1] for call in self.f.calls.await_args_list if call.args[0] == "switch"],
+                                 switched)
+
+    async def test_a_hot_living_room_stops_heating_from_the_lower_edge_of_a_cold_night(self):
+        for outside, room, sent in ((1, 22.5, 1), (-6, 22.5, 0), (-6, 23.5, 1), (1, 23.5, 1)):
+            with self.subTest(outside=outside, room=room):
+                self.setUp()
+                self.cold_night(outside, None)
+                self.hot_spell(room=room)
+                self.c._night.decisions[0]["inputs"]["outside_c"] = outside
+                await self.early_stop()
+                self.assertEqual(self.commands(), [("set_temperature", 24.5, 30)] * sent)
+
+    async def test_status_shows_the_range_in_force_only_while_cold_nights_can_change_it(self):
+        self.c.async_write_ha_state, self.c._forecast = Mock(), {}
+        self.c._display = ("等待离家", None, None, 0)
+        zoned = SimpleNamespace(utc_from_timestamp=lambda stamp: datetime.fromtimestamp(stamp, timezone.utc),
+                                as_local=lambda moment: moment)
+        names = ("bedroom_target_low_c", "bedroom_target_high_c", "bedroom_target_basis", "night_outside_low_c")
+
+        def shown(localized=True):
+            self.c._localized = localized
+            sensor.HeatingStatus._show(self.c, *self.c._display)
+            self.c._localized = False
+            return self.c._attr_extra_state_attributes
+        with patch.object(sensor, "dt_util", zoned):
+            self.assertFalse(set(names) & set(shown()))
+            self.cold_night(sleep_low=24, sleep_high=25)  # No room above: a cold night cannot change the range.
+            self.assertFalse(set(names) & set(shown()))
+            self.cold_night()
+            self.assertEqual([shown().get(name) for name in names], [22, 23, "usual", None])
+            await self.decide()
+            self.assertEqual([shown().get(name) for name in names], [23, 24, "cold_night", -6])
+            legacy = shown(localized=False)
+            self.assertEqual([legacy[name] for name in ("卧室目标下限_°C", "卧室目标上限_°C", "卧室目标依据", "今晚最低气温_°C")],
+                             [23, 24, "冷夜", -6])
+
+    async def test_a_raise_after_a_boost_follows_the_upper_edge_of_a_cold_night(self):
+        for low, sent in ((-6.0, [RAISE]), (1.0, [])):
+            with self.subTest(low=low):
+                self.setUp()
+                self.cold_night(low=low)
+                await self.late_arrival_boost()
+
+                def warmed(domain, *args, **kwargs):
+                    if domain == "ai_task":
+                        self.room(23.4)
+                    return self.reply(domain, *args, **kwargs)
+                self.f.calls.side_effect = warmed
+                await self.decide()
+                self.assertEqual(self.commands(), [("set_temperature", 24.0, 30), *sent])
 
     async def test_ten_minutes_hot_stops_locally_then_keeps_the_next_scheduled_decision(self):
         self.hot_spell()

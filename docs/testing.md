@@ -12,6 +12,8 @@ python3 -B -m unittest test_boost_review test_boost_thermostat test_learning tes
 
 启用离家临时切档时，`test_humidifier_core` 验证控制权、重启、迟到回读和超时。隔离 HA 的 `humidifier` 组用合成手动档设备验证离家、接近湿度下限、回家和 17:00 的调用顺序、冷天封顶、主动换档、关机和同名设备替换。`config` 组覆盖默认关闭、重配和授权绑定。
 
+冷夜范围由 `test_preferences` 检查取值、封顶和存储，`test_night_control` 检查当晚何时算冷夜、重启后恢复、次日清零，以及模型建议、本地限制、提前收热和新风使用同一范围。`config` 组核对表单默认值、保存后重启，以及未启用时不写入新字段。
+
 用 `test_water_learning` 检查分档采样、补水回升、模式切换、异常下降、重启和样本保留上限。`test_humidity_comfort` 验证湿度阈值、档位回读、改期及水位分档。在隔离 HA 中使用合成的独立卧室湿度和水位读数，核对从三档到四档再到五档的连续计时、湿度回升时归还三档和夜间限制。改动预计到家时间时，分别检查水位跨过 20% 和 50% 的边界、实际提前到家和无预计时间时的 17:00 恢复。确认「仅记录」不发送指令，耗水样本不会直接触发调节或推送。另测升档期间更换传感器后可以撤销授权、同名新机不会沿用旧目标、移除集成后清理耗水样本。
 
 ## 可复现安装包
@@ -21,8 +23,8 @@ python3 -B -m unittest test_boost_review test_boost_thermostat test_learning tes
 ```sh
 mkdir -p dist
 git archive --format=zip --prefix=bedroom-heat/ -o dist/source.zip HEAD
-python3 -B build_release.py --version 1.16.0b6 --source-archive dist/source.zip
-(cd dist/1.16.0b6 && shasum -a 256 -c SHA256SUMS)
+python3 -B build_release.py --version 1.16.0b7 --source-archive dist/source.zip
+(cd dist/1.16.0b7 && shasum -a 256 -c SHA256SUMS)
 ```
 
 同一目录只允许重复生成完全相同的 ZIP 和校验值。构建已提交版本时传入 Git 源码归档，脚本会核对集成目录的全部文件，防止商店多装或少装。开发期间可省略源码归档并通过 `--output` 指定单独的目录。
@@ -34,7 +36,7 @@ python3 -B build_release.py --version 1.16.0b6 --source-archive dist/source.zip
 先在本机准备好与目标系统对应的 Home Assistant Docker 镜像。从 `docker image ls` 中选取本地名称、标签或镜像 ID。以下命令使用 shell 变量 `HA_IMAGE` 指定该镜像。
 
 ```sh
-python3 -B verify_ha.py --image "${HA_IMAGE}" --package dist/1.16.0b6/bedroom_heat.zip --source-archive dist/source.zip
+python3 -B verify_ha.py --image "${HA_IMAGE}" --package dist/1.16.0b7/bedroom_heat.zip --source-archive dist/source.zip
 python3 -B verify_ha.py --image "${HA_IMAGE}" --only unit startup
 ```
 

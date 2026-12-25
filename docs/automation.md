@@ -36,6 +36,8 @@ Go to **Developer tools → States** and note each entity ID, raw state and attr
 | 卧温、预计到家 · Bedroom and ETA | `卧室实测_°C`, `预计到家` | `bedroom_c`, `expected_return` |
 | 最近加热结果 · Last heating outcome | `最近一次加热结果` 中的 `结果` | `last_result` |
 | 夜间决策 · Night decision | `夜间调控`, `夜间调控理由` | `night_action`, `night_reason` or `advice` |
+| 当晚卧室目标 · Bedroom targets tonight | `卧室目标下限_°C`, `卧室目标上限_°C` | `bedroom_target_low_c`, `bedroom_target_high_c` |
+| 目标依据、最低气温 · Basis and lowest outside temperature | `卧室目标依据` → `平时`, `冷夜`，`今晚最低气温_°C` | `bedroom_target_basis` → `usual`, `cold_night`, `night_outside_low_c` |
 | 未确认恢复 · Unconfirmed night recovery | `夜间恢复原设定未获确认` 及原设定 | `night_restore_failed`, `original_setpoint_c`, `original_fan` |
 | 加湿器上限与目标 · Humidity limit and target | `冷天上限_%`, `计算目标_%` | `cap`, `target` |
 | 卧室湿度和下限 · Room humidity and floor | `卧室湿度_%`, `实测下限_%` | `bedroom_humidity`, `away_humidity_floor` |
@@ -45,6 +47,10 @@ Go to **Developer tools → States** and note each entity ID, raw state and attr
 | 预计到家与节水截止 · Expected return and end of saving | `预计到家`, `节水截止` | `return_at`, `saving_until` |
 | 居家补湿 · Humidity boost | `居家升档湿度上限_%`, `居家补湿档`, `居家待确认档` | `boost_limit`, `boost_speed`, `boost_pending` |
 | 耗水学习 · Water use by mode | `耗水学习`, `耗水样本数`, `各模式耗水` | `learning_status`, `water_samples`, `water_rates` |
+
+当晚卧室目标、依据和最低气温只在启用[冷夜范围](control.md#冷夜范围开发中)后出现，已发布的 `1.16.0b6` 不含这些属性。
+
+The bedroom targets, their basis and the lowest outside temperature appear only when an increase for cold nights is set. They are not in the published `1.16.0b6` build.
 
 在「加湿器调节状态」上读取后三组属性。启用翻译后，`water_rates` 按模式列出 `points_per_hour`（每小时下降的水位百分点）、`samples`（样本数）和 `hours`（累计小时）。尚无有效样本时，该模式可能缺失。预计到家时间只用于安排恢复，判断是否到家仍请读取温控的 `presence`。
 

@@ -64,6 +64,7 @@ const TEXT = {
   place_below: ["Bedroom, below the target of {range}", "卧室，低于目标 {range}"],
   place_above: ["Bedroom, at the upper target of {high}", "卧室，已到目标上限 {high}"],
   place_inside: ["Bedroom, within the target of {range}", "卧室，在目标 {range} 内"],
+  cold_night: ["The lowest outside temperature tonight is {coldest}, so the bedroom target moved up from {usual} to {range}.", "今晚室外最低 {coldest}，卧室目标从 {usual} 上移到 {range}。"],
   place_none: ["No bedroom reading in the last 10 minutes", "卧室没有 10 分钟内的读数"],
   zone_target: ["Target {range}", "目标 {range}"],
   zone_cold: ["Cold protection from {c} down", "{c} 以下启动低温保护"],
@@ -114,6 +115,7 @@ const TEXT = {
   seen_low: ["Bedroom {c}, slightly below target", "卧室 {c}，比目标略低"],
   seen_in: ["Bedroom {c}, within target", "卧室 {c}，在目标内"],
   seen_none: ["No bedroom reading", "卧室无读数"],
+  seen_target: ["Target at the time {range}", "当时的目标 {range}"],
   seen_setpoint: ["Setpoint at the time {c}", "原设定 {c}"],
   adviser_local: ["Local rule", "本地规则"],
   adviser_cloud: ["AI service", "AI 服务"],
@@ -169,6 +171,7 @@ const TEXT = {
   reason_living_hot: ["The living room stayed warm and the bedroom is comfortable, so heating stops for now", "客厅持续偏热，卧室已达标，暂时收热"],
   reason_stop_changed: ["The reason for stopping heat no longer applied", "提前收热的条件已经不成立"],
   reason_living_veto: ["The living room is at its limit, so the increase was cancelled", "客厅已达阻升线，取消上调"],
+  reason_room_veto: ["The bedroom reached {c}, so the increase was cancelled", "卧室已到 {c}，取消上调"],
   reason_room_warm: ["The bedroom reached {c}, so heating stops until it cools", "卧室已到 {c}，停止加热等降温"],
   reason_room_cold: ["The bedroom is below {c}, so the setpoint goes to a level that starts heating", "卧室低于 {c}，设定提到能启动加热的温度"],
   reason_heating_limit: ["The bedroom is below {c} and the setpoint is at its limit. Heating starts once the thermostat reading drops", "卧室低于 {c}，设定已到上限，墙温降下来才会加热"],
@@ -193,6 +196,7 @@ const TEXT = {
   rule_away_what: ["The setpoint drops to {away}. The start of the preheat follows from the bedroom temperature, how fast it cools, the weather and earlier results. It then goes to {home}, or up to {max} while the thermostat reading is high.", "离家后降到 {away}。按卧室温度、降温速度、天气和以往结果算出提前量，到点提到 {home}。墙温偏高时可更高，最高 {max}。"],
   rule_night: ["Night control", "夜间调控"],
   rule_night_what: ["It decides about every {interval} minutes. An AI service or the local rule gives advice, and local limits check it before anything is sent.", "大约每 {interval} 分钟判断一次。先由 AI 服务或本地规则给建议，再过一遍本地限制。"],
+  rule_night_cold: ["The bedroom target is normally {usual}. Once the lowest outside temperature of the night, measured or forecast until {wake}, is {line} or lower, it is {cold} until {wake}.", "卧室目标平时是 {usual}。{wake} 前，实测或预报的室外最低气温只要不高于 {line}，当晚就改用 {cold}。"],
   rule_night_warm: ["Heating stops once the bedroom reaches {high}.", "卧室到 {high} 就停止加热。"],
   rule_night_living_room: ["{from}–{to}, living room first: heating is only forced when the bedroom is below {cold}.", "{from}–{to} 客厅优先：卧室低于 {cold} 才强制加热。"],
   rule_night_bedroom: ["{from}–{to}, bedroom first: when the bedroom is below {cold}, the setpoint goes to a level that starts heating.", "{from}–{to} 卧室优先：卧室低于 {cold} 就提到能启动制热的温度。"],
@@ -701,7 +705,7 @@ class BedroomHeatPanel extends HTMLElement {
   }
 
   _nowCard() {
-    const { live, rules } = this._data;
+    const { live, rules, range: nights } = this._data;
     const [title, why] = this._nowText();
     const range = this._range(rules.room_low, rules.room_high);
     let place = this._t("bedroom");
@@ -709,6 +713,9 @@ class BedroomHeatPanel extends HTMLElement {
     else if (live.night.window && live.presence !== "away") {
       place = live.room < rules.room_low ? this._t("place_below", { range })
         : live.room >= rules.room_high ? this._t("place_above", { high: this._c(rules.room_high) }) : this._t("place_inside", { range });
+    }
+    if (nights && nights.active && live.presence !== "away") {
+      why.push(this._t("cold_night", { coldest: this._deg(nights.coldest), usual: this._range(...nights.usual), range }));
     }
     return h("section", { class: "wide now" },
       h("div", {}, h("span", { class: "who" }, this._t(title, { priority: this._t(live.night.living_first ? "first_living_room" : "first_bedroom") })),
@@ -810,6 +817,7 @@ class BedroomHeatPanel extends HTMLElement {
   _seen({ seen }) {
     const state = !number(seen.room) ? "none" : seen.room >= seen.high ? "warm" : seen.room < seen.cold ? "cold" : seen.room < seen.low ? "low" : "in";
     return [this._t(`seen_${state}`, { c: this._deg(seen.room), line: this._c(seen.cold) }),
+      this._data.range && this._t("seen_target", { range: this._range(seen.low, seen.high) }),
       this._list(["wall", "living", "outside"].filter((key) => number(seen[key])).map((key) => `${this._t(key)} ${this._deg(seen[key])}`)),
       this._list([this._t("seen_setpoint", { c: this._deg(seen.setpoint) }), seen.fan && this._code("fan", seen.fan)]),
       seen.priority && this._code("first", seen.priority)];
@@ -1035,7 +1043,7 @@ class BedroomHeatPanel extends HTMLElement {
   }
 
   _rulesCard() {
-    const { live, rules, entities } = this._data;
+    const { live, rules, entities, range } = this._data;
     const who = live.holder === "away" && live.presence === "away" && !live.trip ? null : live.holder;
     const rule = (keys, name, when, what, items = []) => h("li", { class: keys.includes(who) && "on" },
       h("div", {}, h("b", {}, this._t(name)), h("em", {}, keys.includes(who) ? this._t("rule_active") : when)),
@@ -1056,7 +1064,8 @@ class BedroomHeatPanel extends HTMLElement {
         rule(["away", "preheat"], "rule_away", this._t("rule_away_when"),
           this._t("rule_away_what", { away: this._c(rules.away), home: this._c(rules.home), max: this._c(rules.preheat_max) })),
         rule(["night"], "rule_night", `${rules.start}–${rules.wake}`, this._t("rule_night_what", { interval: rules.interval }),
-          [this._t("rule_night_warm", { high: this._c(rules.room_high) }), ...phases.map(phase),
+          [range && this._t("rule_night_cold", { usual: this._range(...range.usual), line: this._c(range.line), cold: this._range(...range.cold), wake: rules.wake }),
+            this._t("rule_night_warm", { high: this._c(rules.room_high) }), ...phases.map(phase),
             entities.living && this._t("rule_night_hot", { minutes: rules.living_hot }),
             this._t("rule_night_range", { min: rules.set_min, max: this._c(rules.set_max), wall: this._c(rules.wall_limit) }),
             live.fan && this._t("rule_night_fan"), this._t("rule_night_end", { wake: rules.wake }),

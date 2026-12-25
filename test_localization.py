@@ -116,6 +116,17 @@ class EntityStringsTests(unittest.TestCase):
                         self.assertNotRegex(label, r"[\u4e00-\u9fff]")
                 self.assertIsNone(settings.saved_choice(key, "invalid", True))
 
+    def test_every_household_number_has_a_field_and_the_cold_night_ones_are_explained(self):
+        from custom_components.bedroom_heat.preferences import RANGES
+
+        for language in ("en", "zh-Hans"):
+            form = bundle(language)["options"]["step"]["comfort"]
+            for key in RANGES:
+                self.assertTrue(form["data"][key].strip(), key)
+            self.assertIn("°C", form["data_description"]["cold_line"])
+            for number in ("0", "25°C"):
+                self.assertIn(number, form["data_description"]["cold_add"])
+
     def test_every_form_and_device_name_has_an_english_and_chinese_label(self):
         for language in ("en", "zh-Hans"):
             data = bundle(language)
@@ -193,6 +204,9 @@ class EntityStringsTests(unittest.TestCase):
         decision["raw"] = dict(decision["proposal"])
         decision["proposal"]["reason"] = "客厅已达阻升线，取消上调"
         self.assertEqual(ui.heating_attributes(attrs, decision)["night_reason"], "living_veto")
+        decision["proposal"]["reason"] = "卧室已到 23.5°C · 取消上调"
+        result = ui.heating_attributes(attrs, decision)
+        self.assertEqual((result["night_reason"], result["night_threshold_c"]), ("room_veto", 23.5))
 
     def test_alert_preserves_essential_details_even_if_translations_are_unavailable(self):
         from custom_components.bedroom_heat import presentation as ui

@@ -166,6 +166,8 @@
           "home": "Return setpoint",
           "sleep_low": "Bedroom lower target",
           "sleep_high": "Bedroom upper target",
+          "cold_line": "Cold night at or below",
+          "cold_add": "Added to both bedroom targets on a cold night",
           "living_limit": "Living room limit with living room priority",
           "bedroom_limit": "Living room limit with bedroom priority",
           "manual_minutes": "Pause night control after a manual change",
@@ -179,6 +181,8 @@
           "away": "Thermostat setting while away. Keep it below the return setpoint.",
           "sleep_low": "Lower end of the measured bedroom temperature range.",
           "sleep_high": "Upper end of the measured bedroom temperature range. Set this above the lower target.",
+          "cold_line": "Outside temperature. A night is cold once the lowest value, measured or in the hourly forecast until wake-up, is at or below this. It stays a cold night until wake-up. Needs a weather entity that reports °C.",
+          "cold_add": "0 keeps the same range every night. The upper target never goes above 25°C.",
           "bedroom_limit": "When the bedroom has priority, this is still a limit on the living room temperature.",
           "learning_mode": "Standard keeps existing timing. Observe compares predictions locally. Adaptive may adjust scheduled starts by up to 10 minutes after three verified predictions.",
           "reset_learning": "Select after moving the sensor or changing equipment. Starts a new sample group when saved. Keeps trip history and standard adjustments."
@@ -362,6 +366,22 @@
           },
           "resume_at": {
             "name": "Night control resumes"
+          },
+          "bedroom_target_low_c": {
+            "name": "Bedroom target, lower end (°C)"
+          },
+          "bedroom_target_high_c": {
+            "name": "Bedroom target, upper end (°C)"
+          },
+          "bedroom_target_basis": {
+            "name": "Basis of the bedroom target",
+            "state": {
+              "usual": "Usual range",
+              "cold_night": "Cold night"
+            }
+          },
+          "night_outside_low_c": {
+            "name": "Lowest outside temperature tonight (°C)"
           },
           "presence": {
             "name": "Occupancy",
@@ -660,6 +680,7 @@
               "living_hot": "Living room persistently hot and bedroom comfortable, stopping heat",
               "stop_changed": "Conditions for stopping heat changed",
               "living_veto": "Living room at its limit, increase cancelled",
+              "room_veto": "Bedroom reached the upper threshold, increase cancelled",
               "room_warm": "Bedroom reached the upper threshold, stopping heat",
               "room_cold": "Cold bedroom, raised to the heating threshold",
               "heating_limit": "Heat setpoint at its limit, waiting for the wall to cool",

@@ -166,6 +166,8 @@
           "home": "回家设定",
           "sleep_low": "睡眠温度下限",
           "sleep_high": "睡眠温度上限",
+          "cold_line": "冷夜界线",
+          "cold_add": "冷夜时睡眠温度上下限各加",
           "living_limit": "客厅优先时的客厅上限",
           "bedroom_limit": "卧室优先时的客厅上限",
           "manual_minutes": "手动调整后暂停夜间调节",
@@ -179,6 +181,8 @@
           "away": "离家时的恒温器设定。应低于回家设定。",
           "sleep_low": "卧室实测温度的目标下限。",
           "sleep_high": "卧室实测温度的目标上限。应高于下限。",
+          "cold_line": "室外气温。实测，或到起床前的逐小时预报，只要最低值不高于这个温度，当晚就算冷夜，直到起床都不变。需要以 °C 报告的天气实体。",
+          "cold_add": "0 表示每晚都用同一范围。上限最高不超过 25°C。",
           "bedroom_limit": "卧室优先时仍按客厅实测温度拦截升温。",
           "learning_mode": "标准沿用原有规则。仅观察在本地对照预测与实测。自适应连续验证三次后，可将预计回家前的启动时间最多调整 10 分钟。",
           "reset_learning": "移动传感器或更换设备后可勾选。保存时开始积累新样本，保留历史行程和原有分档修正。"
@@ -362,6 +366,22 @@
           },
           "resume_at": {
             "name": "夜间调控恢复时间"
+          },
+          "bedroom_target_low_c": {
+            "name": "卧室目标下限 (°C)"
+          },
+          "bedroom_target_high_c": {
+            "name": "卧室目标上限 (°C)"
+          },
+          "bedroom_target_basis": {
+            "name": "卧室目标依据",
+            "state": {
+              "usual": "平时",
+              "cold_night": "冷夜"
+            }
+          },
+          "night_outside_low_c": {
+            "name": "今晚室外最低气温 (°C)"
           },
           "presence": {
             "name": "居住状态",
@@ -660,6 +680,7 @@
               "living_hot": "客厅持续偏热，卧室已达标，暂时收热",
               "stop_changed": "收热条件已变化",
               "living_veto": "客厅已达阻升线，取消上调",
+              "room_veto": "卧室已到上限，取消上调",
               "room_warm": "卧室已到上限，停止加热等降温",
               "room_cold": "卧室偏冷，升至可启动制热的设定",
               "heating_limit": "设定已到上限，等待墙温降低",

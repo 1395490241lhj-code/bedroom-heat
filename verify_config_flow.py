@@ -52,6 +52,12 @@ def previous_runs(status):
     return records.completed
 
 
+def suggested(form, *keys):
+    """The values a form offers before anything is changed."""
+    offered = {str(field): (field.description or {}).get("suggested_value") for field in form["data_schema"].schema}
+    return [offered[key] for key in keys]
+
+
 async def add_native_thermostat(hass, calls):
     """Exercise HA's own service dispatch and temperature rounding."""
     from homeassistant.components.climate import ClimateEntity, ClimateEntityFeature, HVACMode
@@ -320,7 +326,7 @@ async def exercise(case):
             steps = {str(k): spec.config["step"] for k, spec in f["data_schema"].schema.items()
                      if str(k) in ("away", "home")}
             assert steps == {"away": step, "home": step}, steps
-            temps = {"away": 21.25, "home": 23.75, "sleep_low": 22, "sleep_high": 23,
+            temps = {"away": 21.25, "home": 23.75, "sleep_low": 22, "sleep_high": 23, "cold_line": 0, "cold_add": 0,
                      "living_limit": 25, "bedroom_limit": 25.2, "manual_minutes": 30}
             if case == "fine_grid":
                 hass.states.async_set(unit, "heat", attrs | {"target_temp_step": 1})
@@ -508,7 +514,7 @@ async def exercise(case):
             weekly = {"mon": "16:45:00", "sat": "12:15:00"}
             window = {"start": "21:05:00", "switch": "01:15:00", "wake": "09:15:00",
                       "first_priority": "bedroom", "second_priority": "living_room"}
-            temps = {"away": 20.0, "home": 23.0, "sleep_low": 21.0, "sleep_high": 22.5,
+            temps = {"away": 20.0, "home": 23.0, "sleep_low": 21.0, "sleep_high": 22.5, "cold_line": -5, "cold_add": 1,
                      "living_limit": 23.5, "bedroom_limit": 24.3, "manual_minutes": 45}
 
             async def step(data):
@@ -522,6 +528,7 @@ async def exercise(case):
             form = await step(window)
             assert form["step_id"] == "comfort" and not entry.options.get("preferences")
             assert form["description_placeholders"]["preheat_cap"] == "24.5"
+            assert suggested(form, "cold_line", "cold_add") == [0, 0]
             await check_labels(form)
             form = await step(temps | {"sleep_high": 21.0})
             assert form["errors"].get("base") and not entry.options.get("preferences")
@@ -546,6 +553,8 @@ async def exercise(case):
             assert changed._prefs.away == 20 and changed._prefs.home == 23 and changed._prefs.manual_minutes == 45
             assert hass.states.is_state(changed._mode, "暂停") and hass.states.is_state(changed._ai, "仅本地")
             assert entry.options["preferences"]["returns"] == {"mon": "16:45", "sat": "12:15"}
+            assert [entry.options["preferences"][key] for key in ("cold_line", "cold_add")] == [-5, 1]
+            assert [changed._prefs.tonight(low).sleep_high for low in (-4.5, -5)] == [22.5, 23.5]
             # A new thermostat must also support the saved home and away pair.
             ctx = {"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
             hass.states.async_set("climate.other", "heat", attrs | {"min_temp": 20.5})
@@ -562,6 +571,7 @@ async def exercise(case):
             form = await options.async_init(entry.entry_id)
             form = await step({})
             form = await step(window)
+            assert suggested(form, "cold_line", "cold_add") == [-5, 1]
             done = await step(temps)
             assert done["type"] == "create_entry"
             changed = await loaded(entry)
@@ -589,7 +599,7 @@ async def exercise(case):
                     "start": "19:00:00", "switch": "22:30:00", "wake": "07:00:00",
                     "first_priority": "living_room", "second_priority": "bedroom"})
 
-            comfort = {"away": 21, "home": 25, "sleep_low": 22, "sleep_high": 23,
+            comfort = {"away": 21, "home": 25, "sleep_low": 22, "sleep_high": 23, "cold_line": 0, "cold_add": 0,
                        "living_limit": 24, "bedroom_limit": 25, "manual_minutes": 60}
             form = await comfort_form()
             old = await store.async_load()
@@ -601,10 +611,13 @@ async def exercise(case):
             assert done["type"] == "create_entry"
             status = await loaded(entry)
             assert status._prefs.home == 25
+            # Unused cold-night settings are not stored: 1.16.0b6 rejects preferences it does not know.
+            assert not {"cold_line", "cold_add"} & set(entry.options["preferences"])
             ctx = {"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
             form = await submit(await flow.async_init(DOMAIN, context=ctx), SETTINGS | {"preheat_cap": 24})
             assert form["errors"]["preheat_cap"] == "below_home"
             draft = await comfort_form()
+            assert suggested(draft, "cold_line", "cold_add") == [0, 0]
             done = await submit(form, SETTINGS | {"thermostat": "climate.other"})
             assert done["reason"] == "reconfigure_successful"
             await loaded(entry)
@@ -615,6 +628,7 @@ async def exercise(case):
             entry, = entries.async_entries(DOMAIN)
             status = await loaded(entry)
             assert status._prefs.home == 23 and status._prefs.away == 20 and status._prefs.manual_minutes == 45
+            assert (status._prefs.cold_line, status._prefs.cold_add) == (-5, 1)
             assert not entry.options["preferences"]["returns"] and entry.options["window_type"] == "Low-E"
             assert not calls, calls
         elif case == "restart":
@@ -649,6 +663,7 @@ async def exercise(case):
             saved = await store.async_load()
             assert saved["preferences"]["returns"] == {"fri": "16:30"}
             assert saved["preferences"]["home"] == 23 and saved["preferences"]["manual_minutes"] == 45
+            assert saved["preferences"]["cold_add"] == 0.5 and "cold_line" not in saved["preferences"]
         elif case in ("yaml", "rollback"):
             assert (await start())["reason"] == "yaml_active"
             control = next(s for s in hass.states.async_all("sensor")
@@ -1124,6 +1139,7 @@ def run():
       away: 20
       home: 23
       manual_minutes: 45
+      cold_add: 0.5
 """
                 (dest / "configuration.yaml").write_text(BASE + helpers)
                 subprocess.run([sys.executable, "-B", "verify_config_flow.py", case], check=True, cwd=dest)

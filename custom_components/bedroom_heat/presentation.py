@@ -118,6 +118,10 @@ ATTRIBUTES = {
     "夜间调控模式": "night_mode",
     "夜间调控时间": "night_at",
     "夜间调控恢复时间": "resume_at",
+    "卧室目标下限_°C": "bedroom_target_low_c",
+    "卧室目标上限_°C": "bedroom_target_high_c",
+    "卧室目标依据": "bedroom_target_basis",
+    "今晚最低气温_°C": "night_outside_low_c",
     "居住状态": "presence",
     "卧室低温启动线_°C": "cold_threshold_c",
     "卧室回温结束线_°C": "recovery_threshold_c",
@@ -174,6 +178,10 @@ VALUES = {
     "learning_mode": {name: code for code, name in LEARNING_MODES.items()},
     "learning_status": {name: code for code, name in LEARNING_STATES.items()},
     "thermostat_type": {"上下限": "range", "单设定": "single"},
+    "bedroom_target_basis": {
+        "平时": "usual",
+        "冷夜": "cold_night"
+    },
     "presence": {
         "有人在家": "home",
         "全家离家": "away",
@@ -229,6 +237,7 @@ VALUES = {
         "客厅持续偏热，卧室已达标，暂时收热": "living_hot",
         "收热条件已变化": "stop_changed",
         "客厅已达阻升线，取消上调": "living_veto",
+        "卧室已到 {temp}°C · 取消上调": "room_veto",
         "卧室已到 {temp}°C · 停止加热等降温": "room_warm",
         "卧室低于 {temp}°C · 设定提到能启动加热的温度": "room_cold",
         "卧室低于 {temp}°C · 设定已到上限，墙温降下来才会加热": "heating_limit",

@@ -123,6 +123,22 @@ class LimitTests(unittest.TestCase):
         self.assertEqual(guard(25, "medium", fans=["auto", "low"]), (25.0, "auto"))
         self.assertEqual(guard(25, "low", fan="high"), (25.0, "high"))  # A fan it could not restore stays.
 
+    def test_forced_heat_stays_above_the_low_temperature_protection_it_took_over(self):
+        """No new boost starts after a takeover, so a low band must not leave the bedroom without a backstop."""
+        self.assertEqual(night.BOOST_LINE, 21.0)
+        prefs = night.DEFAULTS.parse({"sleep_low": 20, "sleep_high": 22})
+        for evening, configured in ((True, 19), (False, 20)):
+            for took_boost, line in ((False, configured), (True, 21)):
+                for room, setpoint in ((line - 0.1, 25), (line, 24)):
+                    with self.subTest(evening=evening, took_boost=took_boost, room=room):
+                        final = night.guard({"setpoint": 24, "fan": "auto", "reason": "fixture"}, low=24, high=30,
+                                            fan="auto", fans=["auto"], wall=24, living=22, room=room, evening=evening,
+                                            prefs=prefs, took_boost=took_boost)
+                        self.assertEqual(final["setpoint"], setpoint)
+        # A line that is already higher stays where the owner put it.
+        self.assertEqual(night.guard({"setpoint": 24, "fan": "auto", "reason": "fixture"}, low=24, high=30, fan="auto",
+                                     fans=["auto"], wall=24, room=21.9, took_boost=True)["setpoint"], 25)
+
     def test_guard_starts_heating_below_the_band_and_stops_it_above(self):
         def guard(setpoint, **now):
             current = dict(low=24.5, high=30, fan="auto", wall=24.2, fans=["auto"], room=22.8) | now
@@ -318,6 +334,17 @@ class LimitTests(unittest.TestCase):
 
 
 class LogTests(unittest.TestCase):
+    def test_coldest_outside_value_of_the_night_measured_or_forecast(self):
+        log = night.NightLog()
+        self.assertIsNone(log.coldest(0))
+        log.add(1000, inputs(outside_c=-15), None)
+        log.add(2000, inputs(outside_c=3, outside_low_until_wake_c=-4), None)
+        log.add(3000, inputs(outside_c=None), None)
+        log.add(4000, inputs(outside_c=-1, outside_low_until_wake_c=float("nan")), None)
+        log.add(5000, None, None)
+        log = night.NightLog(log.store_fields())
+        self.assertEqual([log.coldest(since) for since in (1000, 1001, 2001, 3000, 4001)], [-15, -4, -1, -1, None])
+
     def test_model_history_uses_recorded_outside_and_living_values_when_available(self):
         log = night.NightLog()
         log.add(0, inputs(outside_c=-12, living_c=25.5), None)
@@ -538,3 +565,14 @@ class FreshAirGuardTests(unittest.TestCase):
             with self.subTest(asked=asked, state=state, record=record, room=room):
                 record, now = record if record else (None, 0)
                 self.assertEqual(night.erv_guard(asked, state=state, record=record, room=room, now=now), expected)
+
+    def test_the_line_stays_half_a_degree_below_the_lower_edge(self):
+        prefs = night.DEFAULTS.parse({"sleep_low": 23, "sleep_high": 24})
+        off, on = {"want": "off", "since": 0}, {"want": "on", "since": 0}
+        for record, state, minutes, room, expected in (
+                (None, "on", 0, 22.49, "off"), (None, "on", 0, 22.5, "on"),
+                (off, "off", 30, 22.69, "off"), (off, "off", 30, 22.7, "on"),
+                (on, "on", 30, 22.49, "off"), (on, "on", 30, 22.5, "on")):
+            with self.subTest(record=record, room=room):
+                self.assertEqual(night.erv_guard("off", state=state, record=record, room=room, now=minutes * 60,
+                                                 prefs=prefs), expected)

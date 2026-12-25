@@ -91,6 +91,53 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(policy.learn_correction(trip, 21.9, 0, prefs), 0)
 
 
+class ColdNightTests(unittest.TestCase):
+    def edges(self, coldest, **settings):
+        tonight = Preferences.parse(settings).tonight(coldest)
+        return tonight.sleep_low, tonight.sleep_high
+
+    def test_both_edges_move_up_at_or_below_the_line_only(self):
+        settings = {"cold_line": -5, "cold_add": 0.5}
+        for coldest, expected in ((None, (22, 23)), (-4.9, (22, 23)), (-5, (22.5, 23.5)), (-18.3, (22.5, 23.5))):
+            with self.subTest(coldest=coldest):
+                self.assertEqual(self.edges(coldest, **settings), expected)
+        self.assertEqual(self.edges(4, cold_line=4.5, cold_add=1, sleep_low=20.5, sleep_high=22), (21.5, 23))
+
+    def test_the_first_values_leave_every_night_as_it_was(self):
+        self.assertEqual((DEFAULTS.cold_line, DEFAULTS.cold_add), (0, 0))
+        self.assertEqual(DEFAULTS.tonight(-40), DEFAULTS)
+
+    def test_the_shift_stops_at_the_highest_upper_edge_and_keeps_the_width(self):
+        self.assertEqual(self.edges(-10, cold_add=1, sleep_low=23.5, sleep_high=24.5), (24, 25))
+        self.assertEqual(self.edges(-10, cold_add=1, sleep_low=24, sleep_high=25), (24, 25))
+
+    def test_only_the_range_and_its_own_lines_change(self):
+        prefs = Preferences.parse({"cold_add": 1, "start": "18:15", "home": 23.5, "living_limit": 24.2})
+        tonight = prefs.tonight(-1)
+        changed = {key for key in prefs.__dataclass_fields__ if getattr(prefs, key) != getattr(tonight, key)}
+        self.assertEqual(changed, {"sleep_low", "sleep_high"})
+        self.assertEqual((prefs.evening_cold, prefs.erv_below), (21, 21.5))
+        self.assertEqual((tonight.evening_cold, tonight.erv_below), (22, 22.5))
+        self.assertEqual(tonight.tonight(None), tonight)
+
+    def test_settings_outside_their_limits_are_rejected(self):
+        for bad in ({"cold_line": -20.5}, {"cold_line": 10.5}, {"cold_line": -5.2}, {"cold_line": "0"},
+                    {"cold_line": float("nan")}, {"cold_add": -0.5}, {"cold_add": 1.5}, {"cold_add": 0.3},
+                    {"cold_add": True}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                Preferences.parse(bad)
+        for good in ({"cold_line": -20}, {"cold_line": -0.5}, {"cold_line": 10}, {"cold_add": 1}):
+            with self.subTest(good=good):
+                self.assertEqual(Preferences.parse(Preferences.parse(good).as_dict()), Preferences.parse(good))
+
+    def test_unused_settings_are_not_stored_so_an_earlier_release_still_reads_the_rest(self):
+        """1.16.0b6 rejects a preference it does not know."""
+        self.assertFalse({"cold_line", "cold_add"} & set(Preferences.parse({"sleep_low": 21}).as_dict()))
+        self.assertEqual(Preferences.parse({"cold_add": 0.5}).as_dict()["cold_add"], 0.5)
+        self.assertNotIn("cold_line", Preferences.parse({"cold_add": 0.5}).as_dict())
+        self.assertEqual(Preferences.parse({"cold_line": -3}).as_dict()["cold_line"], -3)
+
+
 class NightPreferenceTests(unittest.TestCase):
     def setUp(self):
         self.prefs = Preferences.parse({"sleep_low": 21, "sleep_high": 22, "living_limit": 23.5,
@@ -127,6 +174,34 @@ class NightPreferenceTests(unittest.TestCase):
         same.observe(24, 0, 0, True)
         same.observe(24, 600, 600, False)
         self.assertIsNone(same.target(600, evening=False, **(values | {"room": 22.5, "living": 24})))
+
+    def test_a_colder_night_reaches_every_night_rule(self):
+        """22 to 23 becomes 23 to 24. Each value below lies between the two ranges."""
+        cold = Preferences.parse({"cold_add": 1}).tonight(-1)
+        proposal = {"setpoint": 24, "fan": "auto", "reason": "fixture"}
+
+        def guard(room, evening, prefs):
+            return night.guard(proposal, low=24, high=30, fan="auto", fans=["auto"], wall=23.8, living=22,
+                               room=room, evening=evening, prefs=prefs)["setpoint"]
+        for room, evening, usual, colder in ((23.2, False, 23.5, 24), (22.5, False, 24, 25), (21.5, True, 24, 25)):
+            with self.subTest(room=room, evening=evening):
+                self.assertEqual((guard(room, evening, DEFAULTS), guard(room, evening, cold)), (usual, colder))
+        inputs = self.inputs | {"bedroom_c": 22.8, "heat_setpoint_c": 24, "wall_c": 23.8, "living_c": 24}
+        self.assertEqual([night.fallback(inputs, None, ["auto"], prefs)["setpoint"] for prefs in (DEFAULTS, cold)],
+                         [24, 25])
+        heat = night.LivingHeat(DEFAULTS)
+        for now in (0, 300, 600):
+            heat.observe(25.2, now, now, True)
+        values = dict(evening=True, living=25.2, wall=24, low=25, high=30)
+        for room, usual, colder in ((22.5, 24, None), (23.5, None, 24)):
+            with self.subTest(room=room):
+                self.assertEqual([heat.target(600, room=room, prefs=prefs, **values) for prefs in (None, cold)],
+                                 [usual, colder])
+        prompt = night.prompt(inputs, [], True, cold)
+        for fragment in ("between 23.0 and 24.0 C, ideally around 23.5 C", "at or above 24.0 C",
+                         "forced to heat below 22 C", "whenever the bedroom is below 23.0 C", "below 22.5 C; locally"):
+            self.assertIn(fragment, prompt)
+        self.assertIn("below 21.5 C; locally", night.prompt(inputs, [], True))
 
 class HouseholdControlTests(unittest.IsolatedAsyncioTestCase):
     async def test_new_device_limits_are_checked_again_before_writing(self):

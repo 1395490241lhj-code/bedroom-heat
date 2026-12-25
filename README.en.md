@@ -4,7 +4,7 @@
 
 Bedroom Heat is a community integration for Home Assistant. It uses a separate bedroom sensor to control one heating thermostat when the bedroom and the main floor warm at different rates. A living room sensor, weather, ventilation, humidity control and AI advice are optional.
 
-**[1.16.0b6](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.16.0b6) is the current prerelease.** It adds a read-only [Heating explained page](#heating-explained-page) and optional [water saving, humidity boosts and refill reminders](#water-saving-humidity-boosts-and-refill-reminders). The boost and reminder options are off by default.
+**[1.16.0b6](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.16.0b6) is the current prerelease.** It adds a read-only [Heating explained page](#heating-explained-page) and optional [water saving, humidity boosts and refill reminders](#water-saving-humidity-boosts-and-refill-reminders). The boost and reminder options are off by default. The `1.16.0b7` code on `main` is an unreleased candidate. The links below point to the published version.
 
 ## Before you install
 
@@ -52,8 +52,13 @@ Wait for trips and pending recovery to finish, choose **Paused** and **Local onl
 | --- | --- |
 | Away and return thermostat settings | 19.5–24.5 °C and 22.5–25.5 °C, using the effective step (default 0.5 °C when the device omits its step). Away must be lower. Return cannot exceed the preheat ceiling. Device limits also apply. |
 | Bedroom lower and upper targets | 20–24.5 °C and 20.5–25 °C, in 0.5 °C steps. Keep the lower target below the upper one. |
+| Cold night line and increase (unreleased) | −20 to 10 °C outside and 0–1 °C, both in 0.5 °C steps. The default increase of 0 °C keeps the same bedroom targets every night. |
 | Living room limits | 20–25 °C with living room priority, 20–25.2 °C with bedroom priority, in 0.1 °C steps. Both compare the living room sensor. |
 | Manual hold for night control | 30–180 minutes in 5-minute steps. Humidity control has its own 30-minute hold. |
+
+The cold night settings are not in the published `1.16.0b6` build. When the lowest outside temperature of the night is at or below the line, both bedroom targets go up by the chosen increase until wake-up. For example, with targets of 22–23 °C, a line of −5 °C and an increase of 0.5 °C, a night that reaches −5 °C uses 22.5–23.5 °C. The controller looks at the temperature reported by the weather entity and its hourly forecast until wake-up. Once a night counts as cold, it stays cold until wake-up, also after a restart. Without weather data in °C the usual targets apply. The upper target never goes above 25 °C.
+
+The candidate also changes three details of night control. Ventilation may be paused only while the bedroom is more than 0.5 °C below the lower target. This was fixed at 21.5 °C, so it changes only if you use a different lower target. After night control takes over a temporary cold-protection setting, it starts heating below 21 °C at the latest, even with a low bedroom target. An increase that the thermostat has not confirmed is dropped once the bedroom reaches the upper target.
 
 Cold protection still requires 15 minutes of cold readings and 10 minutes of recovery. The cold and recovery thresholds are 20.5/21.5 °C when home, 19.5/20.5 °C when away and 20/21 °C when occupancy is unknown. Do not rely on this integration as the only means of protecting your home from cold.
 
@@ -121,6 +126,6 @@ Back up the whole instance and choose an idle period. Pausing may start a restor
 - **Existing UI installation** — Updates keep your current settings. Review triggers, templates and select actions before changing **Translate entity states**. See the [migration checklist and examples](docs/automation.md).
 - **Existing YAML installation** — Keep the five helpers and one sensor platform. The [example package](bedroom_heat.example.yaml) shows the required IDs. Replace the example devices, remove unused optional fields and load the package once. Pure YAML has no humidity control. A supplied `preferences.returns` mapping replaces the entire week. Omit unsupported fields on earlier versions.
 - **Keep existing Apple Home buttons** — When idle, paused and local only, remove just the `platform: bedroom_heat` sensor entry. Keep the package, both buttons, both selectors and the date/time helper. Check the configuration and restart. Add the integration with the original devices and choose **Keep the five legacy YAML helpers**. Leave translated states off to preserve existing sensor templates. Keep using `input_button.press` for these buttons. Re-enter any YAML preferences under **Configure**.
-- **Recovery** — For a mapping conflict, restore the original devices and complete pending work. Avoid editing or clearing `.storage`. If a command is unconfirmed, check the actual thermostat, fan or ventilation switch and the original settings shown on **Heating status**. Before downgrading, wait for recovery, pause, select local only and remove fields unsupported by the older version. Restore the matching full backup if in doubt.
+- **Recovery** — For a mapping conflict, restore the original devices and complete pending work. Avoid editing or clearing `.storage`. If a command is unconfirmed, check the actual thermostat, fan or ventilation switch and the original settings shown on **Heating status**. Before downgrading, wait for recovery, pause, select local only and remove fields unsupported by the older version. Before going back to `1.16.0b6`, set the cold night line and increase to 0 and save, or remove `cold_line` and `cold_add` from YAML. That version refuses to load with settings it does not know. Restore the matching full backup if in doubt.
 
 For development, use a separate Home Assistant instance and simulated devices. Keep household configuration, activity history, recordings, logs and credentials out of this repository. The [test guide in Chinese](docs/testing.md) includes commands for running the package checks offline.
