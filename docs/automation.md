@@ -48,9 +48,9 @@ Go to **Developer tools → States** and note each entity ID, raw state and attr
 | 居家补湿 · Humidity boost | `居家升档湿度上限_%`, `居家补湿档`, `居家待确认档` | `boost_limit`, `boost_speed`, `boost_pending` |
 | 耗水学习 · Water use by mode | `耗水学习`, `耗水样本数`, `各模式耗水` | `learning_status`, `water_samples`, `water_rates` |
 
-当晚卧室目标、依据和最低气温只在启用[冷夜范围](control.md#冷夜范围开发中)后出现，已发布的 `1.16.0b6` 不含这些属性。
+当晚卧室目标、依据和最低气温只在启用[冷夜范围](control.md#冷夜范围)后出现，从 `1.16.0b7` 起提供。
 
-The bedroom targets, their basis and the lowest outside temperature appear only when an increase for cold nights is set. They are not in the published `1.16.0b6` build.
+The bedroom targets, their basis and the lowest outside temperature appear only when an increase for cold nights is set. They are available from `1.16.0b7`.
 
 在「加湿器调节状态」上读取后三组属性。启用翻译后，`water_rates` 按模式列出 `points_per_hour`（每小时下降的水位百分点）、`samples`（样本数）和 `hours`（累计小时）。尚无有效样本时，该模式可能缺失。预计到家时间只用于安排恢复，判断是否到家仍请读取温控的 `presence`。
 

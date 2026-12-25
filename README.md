@@ -4,19 +4,19 @@
 
 一台墙上恒温器，两个升温速度不同的房间。Bedroom Heat 是 Home Assistant 的社区集成，使用卧室温度、墙温以及可选的客厅温度和天气，在离家、回家和夜间安排制热。
 
-**当前测试版 [1.16.0b6](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.16.0b6) 已发布。** 本版新增只读的[温控说明页](#温控说明页)，以及可选的[离家节水、居家补湿和补水提醒](#加湿器节水居家补湿和提醒)。补湿和提醒选项默认关闭。`main` 上的 `1.16.0b7` 是未发布候选版，下方安装链接仍指向已发布版。
+**当前测试版 [1.16.0b7](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.16.0b7) 已发布。** 本版新增可选的[冷夜范围](docs/control.md#冷夜范围)，可在最冷的几晚把卧室目标调高一点，默认关闭。另有三处夜间规则调整，更新前请看[更新说明](docs/installation.md#从-1160b6-更新到-1160b7)。
 
 新装默认「暂停」和「仅本地」。选择「自动」后，集成可以操作真实设备。安装或更新前请备份 Home Assistant，并确认没有其他自动化同时接管恒温器。
 
 <!-- ha-marketplace:exclude-start -->
 ## 安装
 
-[**① 在 Marketplace 打开 Bedroom Heat**](https://my.home-assistant.io/redirect/marketplace_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration) · [旧版 HACS 入口](https://my.home-assistant.io/redirect/hacs_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration) · [下载测试版 ZIP](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b6/bedroom_heat.zip)
+[**① 在 Marketplace 打开 Bedroom Heat**](https://my.home-assistant.io/redirect/marketplace_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration) · [旧版 HACS 入口](https://my.home-assistant.io/redirect/hacs_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration) · [下载测试版 ZIP](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b7/bedroom_heat.zip)
 
 - **HA 2026.11 及以上** 使用内置 [Marketplace](https://www.home-assistant.io/integrations/marketplace/)。点上方入口，按提示连接 GitHub、添加并确认安装。如果跳转未成功，在「设置 → Marketplace → 从链接添加」填入 `https://github.com/1395490241lhj-code/bedroom-heat`，类型选「集成」。
 - **HA 2026.10.4** 使用已有的 HACS。点「旧版 HACS 入口」，或按 [HACS 自定义仓库说明](https://www.hacs.xyz/docs/faq/custom_repositories/) 添加相同地址，类型选 Integration，再下载。
-- **选择 `1.16.0b6`**。如果商店未显示该版本，请在对应仓库的设备页启用预发布选项。
-- **手动安装** 时，下载上面的 ZIP 和 [SHA-256 校验文件](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b6/SHA256SUMS)，在下载目录运行 `shasum -a 256 -c SHA256SUMS`。校验通过后，将 ZIP 里的文件解压到 `/config/custom_components/bedroom_heat/` 下，确认该目录直接包含 `manifest.json`。不要把它解压到配置根目录。
+- **选择 `1.16.0b7`**。如果商店未显示该版本，请在对应仓库的设备页启用预发布选项。
+- **手动安装** 时，下载上面的 ZIP 和 [SHA-256 校验文件](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b7/SHA256SUMS)，在下载目录运行 `shasum -a 256 -c SHA256SUMS`。校验通过后，将 ZIP 里的文件解压到 `/config/custom_components/bedroom_heat/` 下，确认该目录直接包含 `manifest.json`。不要把它解压到配置根目录。
 - 如 HA 提示重启，请在合适的时间重启，随后刷新页面。安装新版本前先阅读 [更新与回退说明](docs/installation.md)。
 
 <!-- ha-marketplace:exclude-end -->
@@ -64,7 +64,7 @@
 
 比如周一 16:45 回家、周六 12:15 回家，其余日期不固定，就只填这两天。留空当天仍能用「本次预计到家」临时指定时间。调节时段可以跨午夜，两个时段也可以都选卧室。未修改设置的旧安装沿用下表的默认行为。
 
-冬天最冷的几晚想睡得暖一点，可以再设「冷夜界线」和「冷夜时睡眠温度上下限各加」。比如平时 22–23°C、界线 −5°C、各加 0.5°C，当晚室外最低到 −5°C 或更低时，目标改为 22.5–23.5°C，直到起床。默认加 0，每晚都用同一范围。此项需要天气实体，尚在开发中，已发布的 `1.16.0b6` 不含。详见[冷夜范围](docs/control.md#冷夜范围开发中)。
+冬天最冷的几晚想睡得暖一点，可以再设「冷夜界线」和「冷夜时睡眠温度上下限各加」。比如平时 22–23°C、界线 −5°C、各加 0.5°C，当晚室外最低到 −5°C 或更低时，目标改为 22.5–23.5°C，直到起床。默认加 0，每晚都用同一范围。此项需要天气实体，从 `1.16.0b7` 起提供。详见[冷夜范围](docs/control.md#冷夜范围)。
 
 参见[参数范围和生效规则](docs/control.md#家庭偏好)及 [YAML 示例](bedroom_heat.example.yaml)。
 

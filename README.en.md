@@ -4,7 +4,7 @@
 
 Bedroom Heat is a community integration for Home Assistant. It uses a separate bedroom sensor to control one heating thermostat when the bedroom and the main floor warm at different rates. A living room sensor, weather, ventilation, humidity control and AI advice are optional.
 
-**[1.16.0b6](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.16.0b6) is the current prerelease.** It adds a read-only [Heating explained page](#heating-explained-page) and optional [water saving, humidity boosts and refill reminders](#water-saving-humidity-boosts-and-refill-reminders). The boost and reminder options are off by default. The `1.16.0b7` code on `main` is an unreleased candidate. The links below point to the published version.
+**[1.16.0b7](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.16.0b7) is the current prerelease.** It adds an optional increase of the bedroom targets on cold nights, off by default. It also changes three details of night control. Read [Household preferences](#household-preferences) before you update.
 
 ## Before you install
 
@@ -17,7 +17,7 @@ Bedroom Heat is a community integration for Home Assistant. It uses a separate b
 ## Installation
 
 1. On Home Assistant 2026.11 or newer, [open Bedroom Heat in Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration). On 2026.10.4 with HACS, [open the HACS repository](https://my.home-assistant.io/redirect/hacs_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration). If the redirect fails, add `https://github.com/1395490241lhj-code/bedroom-heat` as a custom integration repository.
-2. Enable prereleases if needed and select `1.16.0b6`. For a manual install, download the [ZIP](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b6/bedroom_heat.zip) and [SHA256SUMS](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b6/SHA256SUMS). Verify the file with `shasum -a 256 -c SHA256SUMS` from the download directory. Unpack the ZIP into `/config/custom_components/bedroom_heat/` so that `manifest.json` is directly inside that directory.
+2. Enable prereleases if needed and select `1.16.0b7`. For a manual install, download the [ZIP](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b7/bedroom_heat.zip) and [SHA256SUMS](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b7/SHA256SUMS). Verify the file with `shasum -a 256 -c SHA256SUMS` from the download directory. Unpack the ZIP into `/config/custom_components/bedroom_heat/` so that `manifest.json` is directly inside that directory.
 3. Restart Home Assistant when prompted, at a suitable maintenance time, and refresh the page. [Add the integration](https://my.home-assistant.io/redirect/config_flow_start/?domain=bedroom_heat) or go to **Settings → Devices & services → Add integration → Bedroom Heat**.
 4. Select the thermostat and bedroom sensor. Add the optional devices you use. A humidifier requires a weather entity. The return preheat ceiling can be set from 24 to 25.5 °C in 0.5 °C steps. Leave the legacy YAML option off on a new installation.
 
@@ -52,13 +52,13 @@ Wait for trips and pending recovery to finish, choose **Paused** and **Local onl
 | --- | --- |
 | Away and return thermostat settings | 19.5–24.5 °C and 22.5–25.5 °C, using the effective step (default 0.5 °C when the device omits its step). Away must be lower. Return cannot exceed the preheat ceiling. Device limits also apply. |
 | Bedroom lower and upper targets | 20–24.5 °C and 20.5–25 °C, in 0.5 °C steps. Keep the lower target below the upper one. |
-| Cold night line and increase (unreleased) | −20 to 10 °C outside and 0–1 °C, both in 0.5 °C steps. The default increase of 0 °C keeps the same bedroom targets every night. |
+| Cold night line and increase | −20 to 10 °C outside and 0–1 °C, both in 0.5 °C steps. The default increase of 0 °C keeps the same bedroom targets every night. |
 | Living room limits | 20–25 °C with living room priority, 20–25.2 °C with bedroom priority, in 0.1 °C steps. Both compare the living room sensor. |
 | Manual hold for night control | 30–180 minutes in 5-minute steps. Humidity control has its own 30-minute hold. |
 
-The cold night settings are not in the published `1.16.0b6` build. When the lowest outside temperature of the night is at or below the line, both bedroom targets go up by the chosen increase until wake-up. For example, with targets of 22–23 °C, a line of −5 °C and an increase of 0.5 °C, a night that reaches −5 °C uses 22.5–23.5 °C. The controller looks at the temperature reported by the weather entity and its hourly forecast until wake-up. Once a night counts as cold, it stays cold until wake-up, also after a restart. Without weather data in °C the usual targets apply. The upper target never goes above 25 °C.
+The cold night settings are available from `1.16.0b7`. When the lowest outside temperature of the night is at or below the line, both bedroom targets go up by the chosen increase until wake-up. For example, with targets of 22–23 °C, a line of −5 °C and an increase of 0.5 °C, a night that reaches −5 °C uses 22.5–23.5 °C. The controller looks at the temperature reported by the weather entity and its hourly forecast until wake-up. Once a night counts as cold, it stays cold until wake-up, also after a restart. Without weather data in °C the usual targets apply. The upper target never goes above 25 °C.
 
-The candidate also changes three details of night control. Ventilation may be paused only while the bedroom is more than 0.5 °C below the lower target. This was fixed at 21.5 °C, so it changes only if you use a different lower target. After night control takes over a temporary cold-protection setting, it starts heating below 21 °C at the latest, even with a low bedroom target. An increase that the thermostat has not confirmed is dropped once the bedroom reaches the upper target.
+`1.16.0b7` also changes three details of night control. Ventilation may be paused only while the bedroom is more than 0.5 °C below the lower target. This was fixed at 21.5 °C, so it changes only if you use a different lower target. After night control takes over a temporary cold-protection setting, it starts heating below 21 °C at the latest, even with a low bedroom target. An increase that the thermostat has not confirmed is dropped once the bedroom reaches the upper target.
 
 Cold protection still requires 15 minutes of cold readings and 10 minutes of recovery. The cold and recovery thresholds are 20.5/21.5 °C when home, 19.5/20.5 °C when away and 20/21 °C when occupancy is unknown. Do not rely on this integration as the only means of protecting your home from cold.
 
