@@ -758,6 +758,8 @@ class HeatingStatus(SensorEntity):
             return
         self._deferred_departure = None
         self._cold.set_presence(state, now)
+        if state == "away" and self.hass.states.is_state(self._mode, self._automatic):
+            self._cold.leave_home(now)  # Every path below saves this together with the departure.
         self._invalidate(now)
         if state == "home":
             if self._trip and now - self._trip.left > MAX_TRIP_SECONDS:

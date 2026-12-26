@@ -95,7 +95,7 @@ class ColdControl:
         return self.evidence.thresholds
 
     def set_presence(self, presence, now):
-        """Reset report time on a profile transition. A block is released only by step or unblock."""
+        """Reset report time on a profile transition. A block is released only by step, unblock or leave_home."""
         thresholds = THRESHOLDS[presence]
         if thresholds != self.thresholds:
             self.evidence = ColdEvidence.reset(now, thresholds)
@@ -195,6 +195,12 @@ class ColdControl:
 
     def unblock(self):
         self.blocked, self.blocked_at, self.block_fault = False, None, False
+
+    def leave_home(self, now):
+        """A change made at home does not outlast its owner's stay. A device fault keeps its short delay."""
+        if self.blocked and not self.block_fault:
+            self.unblock()
+            self.reset_reports(now)  # Reports from the blocked period do not count.
 
     def block_ends(self):
         """Epoch seconds at which the current block lapses without a warm room."""

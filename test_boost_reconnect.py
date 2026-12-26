@@ -156,6 +156,7 @@ class BoostReconnectTests(unittest.IsolatedAsyncioTestCase):
 
 
 DEPARTURE = "input_button.bedroom_heat_departure"
+ARRIVAL = "input_button.bedroom_heat_arrival"
 
 
 class BoostControllerFixture(unittest.IsolatedAsyncioTestCase):
@@ -363,6 +364,120 @@ class DepartureButtonTests(BoostControllerFixture):
         self.f.now = self.f.eta - 3600
         await self.control._tick(None)
         self.assert_commands([25])
+
+    async def block_by_hand(self):
+        """Someone lowers the setpoint during a boost, which holds it back for six hours."""
+        await self.start_boost(ScheduledTrip(), wall=24, expected=25, original=24)
+        self.f.eta = self.f.start + 12 * 3600
+        self.readback(25)
+        await self.drain()
+        self.publish(sensor.CLIMATE, "heat", target_temp_low=24.5, target_temp_high=30,
+                     fan_mode="auto", current_temperature=24, user="operator")
+        await self.drain()
+        self.assertTrue(self.f.saved["cold_blocked"])
+
+    async def cold_room(self, degrees=19.5):
+        start = self.f.now
+        for minute in (1, 6, 11, 17):
+            await self.report_room(start + minute * 60, degrees)
+
+    async def leave(self, hours):
+        self.f.now += hours * 3600
+        self.readback(24.5)  # The thermostat keeps reporting. A departure needs a recent reading.
+        await self.press_departure()
+        self.readback(21.5)
+        await self.drain()
+
+    async def test_departure_ends_a_hold_from_a_change_made_at_home(self):
+        await self.block_by_hand()
+        await self.cold_room()
+        self.assert_commands([25])  # Hands off while the person who changed it is still home.
+        await self.leave(3)
+        self.assertFalse(self.f.saved["cold_blocked"])
+        self.assert_commands([25, 21.5])
+        await self.cold_room(19.6)
+        self.assert_commands([25, 21.5])
+        await self.cold_room()
+        self.assert_commands([25, 21.5, 25])
+        self.assertEqual(self.f.saved["boost"]["restore_to"], 21.5)
+
+    async def test_departure_ends_the_hold_while_the_thermostat_is_offline(self):
+        await self.block_by_hand()
+        self.publish(sensor.CLIMATE, "unavailable")
+        await self.press_departure()
+        self.assertFalse(self.f.saved["cold_blocked"])
+        self.assert_commands([25])
+
+    async def test_change_made_after_departure_keeps_its_hold(self):
+        await self.block_by_hand()
+        await self.leave(3)
+        await self.cold_room()
+        self.readback(25)
+        await self.drain()
+        self.publish(sensor.CLIMATE, "heat", target_temp_low=20, target_temp_high=30,
+                     fan_mode="auto", current_temperature=22, user="operator")
+        await self.drain()
+        await self.press_departure()  # The same departure, sent twice.
+        self.assertTrue(self.f.saved["cold_blocked"])
+        await self.cold_room(18)
+        self.assert_commands([25, 21.5, 25])
+
+    async def test_second_departure_after_a_missed_arrival_waits_for_new_reports(self):
+        """Four hours later the home must have been occupied again, so that change was made at home."""
+        await self.block_by_hand()
+        await self.leave(1)
+        left = self.f.now
+        await self.cold_room()
+        self.readback(25)
+        await self.drain()
+        self.publish(sensor.CLIMATE, "heat", target_temp_low=22, target_temp_high=30,
+                     fan_mode="auto", current_temperature=22, user="operator")
+        await self.drain()
+        self.f.now = left + 4 * 3600 - 1020
+        await self.cold_room(18)  # Reports from before the second departure do not count.
+        self.readback(22)
+        self.assert_commands([25, 21.5, 25])
+        await self.press_departure()
+        self.assertFalse(self.f.saved["cold_blocked"])
+        self.readback(21.5)
+        await self.drain()
+        self.assert_commands([25, 21.5, 25, 21.5])
+        await self.cold_room(18)
+        self.assert_commands([25, 21.5, 25, 21.5, 25])
+
+    async def test_change_and_departure_queued_together_end_the_hold(self):
+        await self.start_boost(ScheduledTrip(), wall=24, expected=25, original=24)
+        self.f.eta = self.f.start + 12 * 3600
+        self.readback(25)
+        await self.drain()
+        async with self.control._lock:
+            self.publish(sensor.CLIMATE, "heat", target_temp_low=24.5, target_temp_high=30,
+                         fan_mode="auto", current_temperature=24, user="operator")
+            self.publish_press()
+        await self.drain()
+        self.assertFalse(self.f.saved["cold_blocked"])
+        self.assert_commands([25, 21.5])
+
+    async def test_arrival_does_not_end_a_hold(self):
+        await self.block_by_hand()
+        self.f.state(ARRIVAL, "unknown")
+        self.publish(ARRIVAL, datetime.fromtimestamp(self.f.now + 1, timezone.utc).isoformat())
+        await self.drain()
+        self.assertEqual(self.f.saved["presence"]["state"], "home")
+        self.assertTrue(self.f.saved["cold_blocked"])
+
+    async def test_departure_keeps_the_short_delay_after_a_device_fault(self):
+        await self.start_boost(ScheduledTrip(), wall=24, expected=25, original=24)
+        self.f.eta = self.f.start + 12 * 3600
+        for _ in range(2):  # Two requests the thermostat never confirms.
+            await self.report_room(self.f.now + 121, 20)
+        self.assertEqual(self.f.saved["cold_block"]["fault"], True)
+        fault = self.f.saved["cold_block"]
+        self.publish(sensor.CLIMATE, "heat", target_temp_low=24, target_temp_high=30,
+                     fan_mode="auto", current_temperature=24.5)
+        await self.drain()
+        await self.press_departure()
+        self.assertEqual(self.f.saved["cold_block"], fault)
 
 
 class BoostControllerReconnectTests(BoostControllerFixture):

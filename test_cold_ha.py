@@ -26,7 +26,7 @@ FAN = "low"
 CASES = ("home", "home_at_comfort", "existing_setback", "departure", "manual", "off", "pause",
          "interrupted", "restart", "handoff_above_24", "handoff_at_24", "forecast", "unacknowledged",
          "room_silent", "room_unavailable", "late_restore", "manual_high", "manual_fan",
-         "resume_automatic", "resume_heat", "range_readback")
+         "resume_automatic", "resume_heat", "range_readback", "manual_then_departure")
 FORECAST_KEYS = {"预计卧室温度_°C", "预测签发", "预测到期"}
 
 
@@ -329,6 +329,31 @@ async def manual_control(f, attribute):
     assert state.attributes["fan_mode"] == attrs["fan_mode"]
 
 
+async def manual_then_departure(f):
+    """A hand change made at home must not switch off the away line after everyone leaves."""
+    await f.eta_at(600)
+    await f.boost()
+    f.at(17)
+    f.climate(23.5)
+    await f.hass.async_block_till_done()
+    assert "低温加热最迟重新待命" in f.attributes(), "The hand change did not hold the boost"
+    for minute in (18, 23, 28, 34):
+        await f.room(minute, 19.5)
+    assert len(f.calls) == 1, f"A boost ignored the hand change while someone was home: {f.calls}"
+    f.at(35)
+    await f.depart()
+    f.check_command(1, 21.5)
+    assert not {"低温加热最迟重新待命", "低温加热重新待命条件"} & set(f.attributes()), f.attributes()
+    saved = await f.controller._store.async_load()
+    assert saved["cold_blocked"] is False and saved["presence"]["state"] == "away", saved
+    for minute in (36, 41, 46, 50.99):
+        await f.room(minute, 19.5)
+        assert len(f.calls) == 2, "Heated before 15 minutes at the away line"
+    await f.room(51, 19.5)
+    f.check_command(2)
+    assert f.attributes()["临时加热恢复设定_°C"] == 21.5
+
+
 async def resume_cold_monitoring(f, paused):
     target = await f.boost()
     f.at(17)
@@ -576,6 +601,9 @@ async def run_case(directory, case, start):
                 return
             if case in ("resume_automatic", "resume_heat"):
                 await resume_cold_monitoring(f, case == "resume_automatic")
+                return
+            if case == "manual_then_departure":
+                await manual_then_departure(f)
                 return
             if case == "forecast":
                 await forecast(f, directory)
