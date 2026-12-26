@@ -4,7 +4,7 @@
 
 Bedroom Heat is a community integration for Home Assistant. It uses a separate bedroom sensor to control one heating thermostat when the bedroom and the main floor warm at different rates. A living room sensor, weather, ventilation, humidity control and AI advice are optional.
 
-**[1.16.0b7](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.16.0b7) is the current prerelease.** It adds an optional increase of the bedroom targets on cold nights, off by default. It also changes three details of night control. Read [Household preferences](#household-preferences) before you update.
+**[1.16.0b8](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.16.0b8) is the current prerelease.** It changes one cold-protection rule. A manual thermostat change during a temporary cold-protection setting pauses cold protection for up to six hours, and that pause now ends when everyone leaves. Your configuration stays the same. If you update from `1.16.0b6` or earlier, also read about the `1.16.0b7` changes in [Household preferences](#household-preferences).
 
 ## Before you install
 
@@ -17,7 +17,7 @@ Bedroom Heat is a community integration for Home Assistant. It uses a separate b
 ## Installation
 
 1. On Home Assistant 2026.11 or newer, [open Bedroom Heat in Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration). On 2026.10.4 with HACS, [open the HACS repository](https://my.home-assistant.io/redirect/hacs_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration). If the redirect fails, add `https://github.com/1395490241lhj-code/bedroom-heat` as a custom integration repository.
-2. Enable prereleases if needed and select `1.16.0b7`. For a manual install, download the [ZIP](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b7/bedroom_heat.zip) and [SHA256SUMS](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b7/SHA256SUMS). Verify the file with `shasum -a 256 -c SHA256SUMS` from the download directory. Unpack the ZIP into `/config/custom_components/bedroom_heat/` so that `manifest.json` is directly inside that directory.
+2. Enable prereleases if needed and select `1.16.0b8`. For a manual install, download the [ZIP](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b8/bedroom_heat.zip) and [SHA256SUMS](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b8/SHA256SUMS). Verify the file with `shasum -a 256 -c SHA256SUMS` from the download directory. Unpack the ZIP into `/config/custom_components/bedroom_heat/` so that `manifest.json` is directly inside that directory.
 3. Restart Home Assistant when prompted, at a suitable maintenance time, and refresh the page. [Add the integration](https://my.home-assistant.io/redirect/config_flow_start/?domain=bedroom_heat) or go to **Settings → Devices & services → Add integration → Bedroom Heat**.
 4. Select the thermostat and bedroom sensor. Add the optional devices you use. A humidifier requires a weather entity. The return preheat ceiling can be set from 24 to 25.5 °C in 0.5 °C steps. Leave the legacy YAML option off on a new installation.
 

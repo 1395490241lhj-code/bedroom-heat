@@ -4,19 +4,19 @@
 
 一台墙上恒温器，两个升温速度不同的房间。Bedroom Heat 是 Home Assistant 的社区集成，使用卧室温度、墙温以及可选的客厅温度和天气，在离家、回家和夜间安排制热。
 
-**当前测试版 [1.16.0b7](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.16.0b7) 已发布。** 本版新增可选的[冷夜范围](docs/control.md#冷夜范围)，可在最冷的几晚把卧室目标调高一点，默认关闭。另有三处夜间规则调整，更新前请看[更新说明](docs/installation.md#从-1160b6-更新到-1160b7)。
+**当前测试版 [1.16.0b8](https://github.com/1395490241lhj-code/bedroom-heat/releases/tag/1.16.0b8) 已发布。** 本版调整一条[低温保护规则](docs/control.md#预热与低温保护)：临时加热时有人在家手动改了温度，低温保护会停用最多 6 小时，现在全家离家后就结束停用。无需改动配置，见[更新说明](docs/installation.md#从-1160b7-更新到-1160b8)。从 `1.16.0b6` 或更早版本更新的，也请看[上一版的说明](docs/installation.md#从-1160b6-更新到-1160b7)。
 
 新装默认「暂停」和「仅本地」。选择「自动」后，集成可以操作真实设备。安装或更新前请备份 Home Assistant，并确认没有其他自动化同时接管恒温器。
 
 <!-- ha-marketplace:exclude-start -->
 ## 安装
 
-[**① 在 Marketplace 打开 Bedroom Heat**](https://my.home-assistant.io/redirect/marketplace_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration) · [旧版 HACS 入口](https://my.home-assistant.io/redirect/hacs_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration) · [下载测试版 ZIP](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b7/bedroom_heat.zip)
+[**① 在 Marketplace 打开 Bedroom Heat**](https://my.home-assistant.io/redirect/marketplace_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration) · [旧版 HACS 入口](https://my.home-assistant.io/redirect/hacs_repository/?owner=1395490241lhj-code&repository=bedroom-heat&category=integration) · [下载测试版 ZIP](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b8/bedroom_heat.zip)
 
 - **HA 2026.11 及以上** 使用内置 [Marketplace](https://www.home-assistant.io/integrations/marketplace/)。点上方入口，按提示连接 GitHub、添加并确认安装。如果跳转未成功，在「设置 → Marketplace → 从链接添加」填入 `https://github.com/1395490241lhj-code/bedroom-heat`，类型选「集成」。
 - **HA 2026.10.4** 使用已有的 HACS。点「旧版 HACS 入口」，或按 [HACS 自定义仓库说明](https://www.hacs.xyz/docs/faq/custom_repositories/) 添加相同地址，类型选 Integration，再下载。
-- **选择 `1.16.0b7`**。如果商店未显示该版本，请在对应仓库的设备页启用预发布选项。
-- **手动安装** 时，下载上面的 ZIP 和 [SHA-256 校验文件](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b7/SHA256SUMS)，在下载目录运行 `shasum -a 256 -c SHA256SUMS`。校验通过后，将 ZIP 里的文件解压到 `/config/custom_components/bedroom_heat/` 下，确认该目录直接包含 `manifest.json`。不要把它解压到配置根目录。
+- **选择 `1.16.0b8`**。如果商店未显示该版本，请在对应仓库的设备页启用预发布选项。
+- **手动安装** 时，下载上面的 ZIP 和 [SHA-256 校验文件](https://github.com/1395490241lhj-code/bedroom-heat/releases/download/1.16.0b8/SHA256SUMS)，在下载目录运行 `shasum -a 256 -c SHA256SUMS`。校验通过后，将 ZIP 里的文件解压到 `/config/custom_components/bedroom_heat/` 下，确认该目录直接包含 `manifest.json`。不要把它解压到配置根目录。
 - 如 HA 提示重启，请在合适的时间重启，随后刷新页面。安装新版本前先阅读 [更新与回退说明](docs/installation.md)。
 
 <!-- ha-marketplace:exclude-end -->
